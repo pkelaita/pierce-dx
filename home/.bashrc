@@ -107,7 +107,6 @@ alias mf="make fix"
 
 # Applications
 alias code='open -b com.microsoft.VSCode "$@"' # https://github.com/microsoft/vscode/issues/60579
-alias mc="open -a MonitorControl"
 alias c="cursor ."
 alias 1p="op" # 1Password
 alias caik="pnpm dlx caik-cli"
