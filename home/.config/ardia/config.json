@@ -1,7 +1,8 @@
 {
   "settings": {
     "omniboxProviders": [
-      { "keyword": "pr", "title": "PR", "url": "https://github.com/truthSystems/charter/pull/{query}" }
+      { "keyword": "pr", "title": "PR", "url": "https://github.com/truthSystems/charter/pull/{query}" },
+      { "keyword": "g", "title": "Google", "url": "https://www.google.com/search?q={query}" }
     ]
   }
 }
