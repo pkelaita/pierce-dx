@@ -11,6 +11,7 @@ Pierce's dev experience — shell, scripts, terminal, editors, keyboard, AI tool
 ├── cursor-extensions.txt   # Cursor extension ids, one per line
 ├── rectangle-pro-shortcuts.conf
 │                           # readable Rectangle Pro action → shortcut mappings
+├── rex-custom-themes.json  # Rex custom themes (Pierce-Special-1), written into Rex's prefs
 ├── scripts/
 │   └── apply-rectangle-pro-shortcuts.sh
 │                           # applies Rectangle Pro shortcuts without full setup
@@ -43,16 +44,15 @@ One key does both auth and commit signing. The applied `~/.ssh/config` routes gi
 
 ## Manual installs (GUI apps)
 
-`setup.sh` installs no GUI apps (Macterm excepted). Install these yourself:
+`setup.sh` installs no GUI apps. Install these yourself:
 
-- **cmux** — prefer `brew install --cask cmux` so daily-up's `brew upgrade cmux` works (any install method is fine; that update entry then fails harmlessly); keyboard shortcuts are applied via `home/.config/cmux/cmux.json`
+- **Rex** — download from [superlogical.com/rex](https://www.superlogical.com/rex) (updates itself); install it before running setup, or re-run setup after. Setup applies `home/.config/rex/init.lua` (keybindings), keyboard shortcuts, the Pierce-Special-1 theme and look-and-feel prefs, and runs `rex skill setup` so agents get Rex's skill and SessionStart hook
 - **T3 Code** — install the stable or nightly DMG; daily-up updates whichever channel is installed. Settings and keybindings sync from `home/.t3/userdata/` via `client-settings.json`, `desktop-settings.json`, `settings.json`, and `keybindings.json`. Credentials and session data stay machine-local.
 - **Ghostty**, **Cursor**, **Sublime Text** — configs for all three are applied by setup
 - **Rectangle Pro** — shortcuts live in `rectangle-pro-shortcuts.conf`; run `./scripts/apply-rectangle-pro-shortcuts.sh` after editing (it restarts Rectangle Pro if needed)
 - **Ardia** — `brew install ardia-browser/tap/ardia` (or the DMG from [ardia-browser/ardia](https://github.com/ardia-browser/ardia)); settings, including omnibox providers like `pr <number>` and `g <search>`, are applied via `home/.config/ardia/config.json`
-- **Zen**, **1Password**, **supacode**
+- **1Password**
 - **Raycast** — settings don't sync (encrypted); export/import manually
-- **Maccy** — configure in-app
 
 Sign-ins, all manual: `gh auth login` (done at bootstrap), `claude`, `codex`, cursor-agent (`agent`), `aws sso login`, 1Password.
 

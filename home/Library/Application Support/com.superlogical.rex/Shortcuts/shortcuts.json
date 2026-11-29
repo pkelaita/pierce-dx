@@ -1,0 +1,51 @@
+{
+  "layer" : {
+    "bindings" : [
+      {
+        "action" : "client.tab.next",
+        "keys" : [
+          "alt+cmd+down"
+        ],
+        "source" : "settings"
+      },
+      {
+        "action" : "client.tab.previous",
+        "keys" : [
+          "alt+cmd+up"
+        ],
+        "source" : "settings"
+      }
+    ],
+    "name" : "settings",
+    "removals" : [
+      {
+        "action" : "client.tab.next",
+        "keys" : [
+          "cmd+right"
+        ]
+      },
+      {
+        "action" : "pane.focus.down",
+        "keys" : [
+          "alt+cmd+down"
+        ]
+      },
+      {
+        "action" : "client.tab.previous",
+        "keys" : [
+          "cmd+left"
+        ]
+      },
+      {
+        "action" : "pane.focus.up",
+        "keys" : [
+          "alt+cmd+up"
+        ]
+      }
+    ]
+  },
+  "migrations" : [
+    "bracket-characters"
+  ],
+  "version" : 1
+}
