@@ -51,11 +51,10 @@ else
     note_fail "homebrew bash missing at $BREW_BASH"
 fi
 
-echo "== [4/14] brew casks (CLI tools + Macterm)"
+echo "== [4/14] brew casks (CLI tools)"
 brew install --cask claude-code@latest codex 1password-cli || note_fail "brew casks"
 # Gatekeeper can't verify codex's notarization and offers to trash it on every run
 xattr -dr com.apple.quarantine "$(brew --prefix)/Caskroom/codex" 2>/dev/null
-brew install --cask --adopt thdxg/tap/macterm || note_fail "macterm cask"
 
 echo "== [5/14] runtimes"
 curl -fsSL https://viteplus.dev/install.sh | sh || note_fail "vite-plus"
@@ -189,18 +188,35 @@ fi
 echo "== [11/14] Rectangle Pro shortcuts"
 "$REPO_DIR/scripts/apply-rectangle-pro-shortcuts.sh" || note_fail "Rectangle Pro shortcuts"
 
-echo "== [12/14] Macterm preferences"
-# hotkeys only: the rest of the domain is machine state (window frames, recents)
-while read -r action chord; do
-    defaults write com.thdxg.macterm "macterm.hotkey.$action" "$chord" || note_fail "Macterm hotkey: $action"
-done <<'EOF'
-toggle_quick_terminal disabled
-next_project cmd+down
-previous_project cmd+up
-next_global_tab cmd+opt+down
-previous_global_tab cmd+opt+up
-rename_project cmd+shift+r
+echo "== [12/14] Rex preferences + agent skill"
+# Rex is a manual install (README.md); skip until it's there
+REX_CLI="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+if [ -x "$REX_CLI" ]; then
+    # look-and-feel only: the rest of the domain is machine state (windows, sessions, server)
+    defaults write com.superlogical.rex Workspace.customThemes -data "$(xxd -p "$REPO_DIR/rex-custom-themes.json" | tr -d '\n')" || note_fail "Rex custom themes"
+    while read -r key type value; do
+        defaults write com.superlogical.rex "$key" "$type" "$value" || note_fail "Rex pref: $key"
+    done <<'EOF'
+Workspace.appearance -string dark
+Workspace.interfaceStyle -string useTheme
+Workspace.darkThemeID -string custom-1CD0B435-9F7F-4D1C-9EE1-4A3E4CA9CBF9
+Workspace.lightThemeID -string merino-light
+Workspace.terminalFontPointSize -float 11
+Workspace.animationStyle -string snappy
+Workspace.inactivePaneFadeMode -string both
+Workspace.usesStandardInactiveWindowPaneStyles -bool true
+Workspace.tabStyle -string vertical
+Workspace.tabIconCount -int 3
+Workspace.tabIconTintMode -string off
+Workspace.sidebarPosition -string left
+Workspace.preservesWindowWidthOnSidebarToggle -bool true
+Workspace.activityGrouping -string priority
 EOF
+    # Rex's own agent skill + SessionStart hooks (Claude Code, Codex, ...)
+    "$REX_CLI" skill setup < /dev/null || note_fail "rex skill setup"
+else
+    echo "Rex not installed — skipping (see README.md, Manual installs)"
+fi
 
 echo "== [13/14] daily-up LaunchAgent"
 launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.kelaita.daily-up.plist" 2>/dev/null
