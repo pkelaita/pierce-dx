@@ -1,0 +1,7 @@
+{
+  "settings": {
+    "omniboxProviders": [
+      { "keyword": "pr", "title": "PR", "url": "https://github.com/truthSystems/charter/pull/{query}" }
+    ]
+  }
+}
