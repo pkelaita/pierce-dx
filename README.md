@@ -4,7 +4,6 @@ Pierce's dev experience — shell, scripts, terminal, editors, keyboard, AI tool
 
 ```
 ├── AGENTS.md               # how agents operate this repo (four workflows)
-├── CLAUDE.md               # → @AGENTS.md
 ├── SPEC.md                 # the spec this was built from
 ├── setup.sh                # apply everything to this machine (sole flag: --yes)
 ├── diff.sh                 # read-only drift report, home/ vs $HOME
