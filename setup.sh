@@ -80,6 +80,8 @@ else
 fi
 
 echo "== [7/14] agent skills"
+# ensure ~/.gemini/antigravity-cli exists so `skills add -a '*'` auto-detects Antigravity CLI
+mkdir -p "$HOME/.gemini/antigravity-cli" "$HOME/.gemini/config/skills"
 # repo → skill names, from this machine's ~/.agents/.skill-lock.json
 # the skills CLI matches --skill values literally, so comma lists must be split
 # into one --skill flag per name
@@ -101,11 +103,12 @@ pbakaus/impeccable impeccable
 shadcn/ui shadcn
 nomideusz/simple-web-design simple-web-design
 hardikpandya/stop-slop stop-slop
+t3dotgg/tstack babysit-pr,council,file-pr,full-send,full-stop,leaving-pr-comments,modernize,sol-loop,takeover
 vercel/turborepo turborepo
 vercel-labs/agent-skills vercel-react-best-practices
 EOF
 # repo-owned skills: symlink into the global skills dir + each agent's dir
-mkdir -p "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.cursor/skills"
+mkdir -p "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.cursor/skills" "$HOME/.gemini/config/skills"
 for skill_dir in "$REPO_DIR"/skills/*; do
     [ -d "$skill_dir" ] || continue
     skill_name=$(basename "$skill_dir")
@@ -113,6 +116,25 @@ for skill_dir in "$REPO_DIR"/skills/*; do
     ln -sfn "$HOME/.agents/skills/$skill_name" "$HOME/.claude/skills/$skill_name"
     ln -sfn "$HOME/.agents/skills/$skill_name" "$HOME/.codex/skills/$skill_name"
     ln -sfn "$HOME/.agents/skills/$skill_name" "$HOME/.cursor/skills/$skill_name"
+    ln -sfn "$HOME/.agents/skills/$skill_name" "$HOME/.gemini/config/skills/$skill_name"
+done
+# bridge T3 Code's isolated Antigravity profile(s) to ~/.gemini/config/skills so
+# Vercel `skills` installs and repo-owned skills show up automatically in T3 Code
+for cfg_dir in "$HOME"/.t3/userdata/providers/antigravity/*/config; do
+    [ -d "$cfg_dir" ] || continue
+    if [ -L "$cfg_dir/skills" ]; then
+        ln -sfn "$HOME/.gemini/config/skills" "$cfg_dir/skills"
+    elif [ -d "$cfg_dir/skills" ]; then
+        for existing in "$cfg_dir/skills"/*; do
+            [ -e "$existing" ] || continue
+            existing_name=$(basename "$existing")
+            [ -e "$HOME/.gemini/config/skills/$existing_name" ] || mv "$existing" "$HOME/.gemini/config/skills/$existing_name"
+        done
+        rm -rf "$cfg_dir/skills"
+        ln -s "$HOME/.gemini/config/skills" "$cfg_dir/skills"
+    else
+        ln -s "$HOME/.gemini/config/skills" "$cfg_dir/skills"
+    fi
 done
 
 echo "== [8/14] config files (home/ → \$HOME)"
@@ -218,9 +240,11 @@ else
     echo "Rex not installed — skipping (see README.md, Manual installs)"
 fi
 
-echo "== [13/14] daily-up LaunchAgent"
-launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.kelaita.daily-up.plist" 2>/dev/null
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.kelaita.daily-up.plist" || note_fail "daily-up LaunchAgent"
+echo "== [13/14] LaunchAgents"
+for agent_plist in com.kelaita.daily-up.plist com.kelaita.agy-acp-watchdog.plist; do
+    launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/$agent_plist" 2>/dev/null
+    launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$agent_plist" || note_fail "$agent_plist LaunchAgent"
+done
 
 echo "== [14/14] summary"
 echo "config files identical (untouched): $IDENTICAL"

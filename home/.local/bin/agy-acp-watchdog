@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Auto-heal watchdog for Antigravity ACP's 1-hour ADC OAuth context-canceled bug.
+
+Works identically on macOS and Linux:
+  1. Proactive recycle: if an `antigravity acp` process is >= RECYCLE_IDLE_AGE_SECS
+     (default 50 min) old AND its T3 thread has no active run/turn (quiet >= 15s),
+     send SIGTERM so T3 transparently respawns + reloads the session on the next
+     message before hitting the 60-minute OAuth token expiry cliff.
+  2. Reactive heal: tail each live `antigravity acp` process's own
+     `acp-server-*-<PID>.log`. If the exact Go oauth2 context-canceled refresh bug
+     appears, immediately SIGTERM only that wedged PID so it cannot silently
+     swallow follow-up turns with empty responses.
+"""
+
+import argparse
+import glob
+import logging
+import os
+import platform
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+IS_MAC = platform.system() == "Darwin"
+HOME = Path.home()
+T3_BASE = Path(os.environ.get("T3CODE_HOME", str(HOME / ".t3")))
+STATE_DB = T3_BASE / "userdata" / "statev2.sqlite"
+LOG_PATH = T3_BASE / "userdata" / "logs" / "agy-acp-watchdog.log"
+
+POLL_INTERVAL_SECS = int(os.environ.get("AGY_WATCHDOG_POLL_SECS", "5"))
+RECYCLE_IDLE_AGE_SECS = int(os.environ.get("AGY_WATCHDOG_RECYCLE_AGE_SECS", str(50 * 60)))
+QUIET_SECS = int(os.environ.get("AGY_WATCHDOG_QUIET_SECS", "15"))
+
+# Exact glog error emitted by antigravity acp when its cached 1h ADC token expires
+# and the bound RPC context is already canceled.
+OAUTH_BUG_RE = re.compile(
+    r'^E\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+server\.go:\d+\]\s+'
+    r'Failed to get OAuth token: failed to compute token: '
+    r'Post "https://oauth2\.googleapis\.com/token": context canceled'
+)
+
+ACTIVE_RUN_TERMINAL = ("completed", "interrupted", "failed", "cancelled", "rolled_back")
+ACTIVE_TURN_TERMINAL = ("completed", "interrupted", "failed", "cancelled")
+
+
+def setup_logging(verbose: bool = False) -> logging.Logger:
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger("agy-acp-watchdog")
+    logger.setLevel(logging.DEBUG if verbose else logging.INFO)
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%dT%H:%M:%SZ")
+    fmt.converter = time.gmtime
+
+    fh = RotatingFileHandler(LOG_PATH, maxBytes=2 * 1024 * 1024, backupCount=3)
+    fh.setFormatter(fmt)
+    logger.addHandler(fh)
+
+    if verbose or sys.stdout.isatty():
+        sh = logging.StreamHandler(sys.stdout)
+        sh.setFormatter(fmt)
+        logger.addHandler(sh)
+    return logger
+
+
+def parse_etime(etime: str) -> int:
+    """Parse ps etime format [[dd-]hh:]mm:ss into seconds."""
+    etime = etime.strip()
+    days = 0
+    if "-" in etime:
+        d_str, etime = etime.split("-", 1)
+        days = int(d_str)
+    parts = [int(p) for p in etime.split(":")]
+    if len(parts) == 2:
+        hours, mins, secs = 0, parts[0], parts[1]
+    elif len(parts) == 3:
+        hours, mins, secs = parts
+    else:
+        return 0
+    return days * 86400 + hours * 3600 + mins * 60 + secs
+
+
+def list_acp_processes() -> List[Dict]:
+    """Return all live `antigravity acp` processes owned by the current user."""
+    uid = os.getuid()
+    procs: List[Dict] = []
+    try:
+        out = subprocess.check_output(
+            ["ps", "-u", str(uid), "-o", "pid=,etime=,command="],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except Exception:
+        return procs
+
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 2)
+        if len(parts) < 3:
+            continue
+        pid_s, etime_s, cmd = parts
+        if not pid_s.isdigit():
+            continue
+        # Match actual `.../antigravity acp ...` binary invocations only.
+        if not re.search(r'(?:^|/)antigravity\s+acp(?:\s|$)', cmd):
+            continue
+        pid = int(pid_s)
+        age_secs = parse_etime(etime_s)
+
+        # Extract --gemini-dir and --app-data-dir if present
+        m_gdir = re.search(r'--gemini[-_]dir(?:=|\s+)(\S+)', cmd)
+        m_adir = re.search(r'--app[-_]data[-_]dir(?:=|\s+)(\S+)', cmd)
+        gemini_dir = m_gdir.group(1) if m_gdir else None
+        app_data_dir = m_adir.group(1) if m_adir else "antigravity-acp"
+
+        log_file = find_pid_log(pid, gemini_dir, app_data_dir)
+        thread_id = get_process_thread_id(pid)
+        procs.append(
+            {
+                "pid": pid,
+                "age_secs": age_secs,
+                "cmd": cmd,
+                "gemini_dir": gemini_dir,
+                "app_data_dir": app_data_dir,
+                "log_file": log_file,
+                "thread_id": thread_id,
+            }
+        )
+    return procs
+
+
+def find_pid_log(pid: int, gemini_dir: Optional[str], app_data_dir: str) -> Optional[Path]:
+    """Find the newest acp-server-*-<pid>.log for this process."""
+    candidates: List[str] = []
+    if gemini_dir:
+        pattern = str(Path(gemini_dir) / app_data_dir / "log" / f"acp-server-*-{pid}.log")
+        candidates.extend(glob.glob(pattern))
+    if not candidates:
+        pattern = str(
+            T3_BASE / "userdata" / "providers" / "antigravity" / "*" / app_data_dir / "log" / f"acp-server-*-{pid}.log"
+        )
+        candidates.extend(glob.glob(pattern))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return Path(candidates[0])
+
+
+def get_process_thread_id(pid: int) -> Optional[str]:
+    """Read T3CODE_THREAD_ID from a live process's environment."""
+    if not IS_MAC:
+        try:
+            raw = Path(f"/proc/{pid}/environ").read_bytes()
+            for entry in raw.split(b"\0"):
+                if entry.startswith(b"T3CODE_THREAD_ID="):
+                    return entry.split(b"=", 1)[1].decode("utf-8", errors="ignore").strip() or None
+        except Exception:
+            return None
+    else:
+        try:
+            out = subprocess.check_output(
+                ["ps", "eww", "-p", str(pid), "-o", "command="],
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            m = re.search(r'\bT3CODE_THREAD_ID=([0-9a-fA-F-]+)\b', out)
+            if m:
+                return m.group(1)
+        except Exception:
+            return None
+    return None
+
+
+def parse_iso_utc(ts: Optional[str]) -> Optional[float]:
+    if not ts:
+        return None
+    try:
+        if ts.endswith("Z"):
+            ts = ts[:-1] + "+00:00"
+        return datetime.fromisoformat(ts).timestamp()
+    except Exception:
+        return None
+
+
+def get_thread_idle_state(thread_id: Optional[str]) -> Tuple[Optional[bool], str]:
+    """Check T3 SQLite (read-only) whether a thread is definitely idle.
+
+    Returns (True, reason) if definitely idle and quiet >= QUIET_SECS,
+    (False, reason) if active or recently updated,
+    (None, reason) if unknown.
+    """
+    if not thread_id:
+        return None, "no_thread_id"
+    if not STATE_DB.exists():
+        return None, "no_state_db"
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=2.0)
+        cur = conn.cursor()
+
+        active_runs = cur.execute(
+            f"SELECT COUNT(*) FROM orchestration_v2_projection_runs "
+            f"WHERE thread_id = ? AND status NOT IN ({','.join('?' * len(ACTIVE_RUN_TERMINAL))})",
+            (thread_id, *ACTIVE_RUN_TERMINAL),
+        ).fetchone()[0]
+        if active_runs > 0:
+            return False, f"active_runs={active_runs}"
+
+        active_turns = cur.execute(
+            f"SELECT COUNT(*) FROM orchestration_v2_projection_provider_turns "
+            f"WHERE thread_id = ? AND status NOT IN ({','.join('?' * len(ACTIVE_TURN_TERMINAL))})",
+            (thread_id, *ACTIVE_TURN_TERMINAL),
+        ).fetchone()[0]
+        if active_turns > 0:
+            return False, f"active_turns={active_turns}"
+
+        row = cur.execute(
+            "SELECT MAX(updated_at) FROM orchestration_v2_projection_turn_items WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        last_ts = parse_iso_utc(row[0] if row else None)
+        if last_ts is not None:
+            quiet = time.time() - last_ts
+            if quiet < QUIET_SECS:
+                return False, f"quiet={quiet:.0f}s<{QUIET_SECS}s"
+            return True, f"idle_quiet={quiet:.0f}s"
+
+        return True, "idle_no_items"
+    except Exception as exc:
+        return None, f"db_err={exc}"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+class Watchdog:
+    def __init__(self, logger: logging.Logger, dry_run: bool = False):
+        self.logger = logger
+        self.dry_run = dry_run
+        # Track (pid, log_path) -> byte offset already scanned
+        self.offsets: Dict[Tuple[int, str], int] = {}
+        # Track pid -> timestamp when SIGTERM was sent
+        self.killed: Dict[int, float] = {}
+
+    def scan_log_for_bug(self, pid: int, log_file: Optional[Path]) -> Optional[str]:
+        if not log_file or not log_file.exists():
+            return None
+        key = (pid, str(log_file))
+        offset = self.offsets.get(key, 0)
+        try:
+            size = log_file.stat().st_size
+            if size < offset:
+                offset = 0
+            if size == offset:
+                return None
+            with log_file.open("r", encoding="utf-8", errors="replace") as fh:
+                fh.seek(offset)
+                chunk = fh.read()
+                self.offsets[key] = fh.tell()
+            for line in chunk.splitlines():
+                if OAUTH_BUG_RE.match(line):
+                    return line[:220]
+        except Exception as exc:
+            self.logger.debug("Error reading log %s: %s", log_file, exc)
+        return None
+
+    def terminate_pid(self, pid: int, reason: str, thread_id: Optional[str]) -> None:
+        now = time.time()
+        prev = self.killed.get(pid)
+        if prev is not None and (now - prev) < 30:
+            return
+        self.killed[pid] = now
+        if self.dry_run:
+            self.logger.info("[DRY-RUN] Would SIGTERM pid=%d thread=%s reason=%s", pid, thread_id, reason)
+            return
+        try:
+            os.kill(pid, signal.SIGTERM)
+            self.logger.info("Sent SIGTERM to antigravity acp pid=%d thread=%s reason=%s", pid, thread_id, reason)
+        except ProcessLookupError:
+            pass
+        except Exception as exc:
+            self.logger.error("Failed to SIGTERM pid=%d: %s", pid, exc)
+
+    def tick(self) -> None:
+        procs = list_acp_processes()
+        live_pids = {p["pid"] for p in procs}
+
+        # Prune state for dead PIDs
+        for key in list(self.offsets.keys()):
+            if key[0] not in live_pids:
+                del self.offsets[key]
+        for pid in list(self.killed.keys()):
+            if pid not in live_pids:
+                del self.killed[pid]
+
+        for p in procs:
+            pid = p["pid"]
+            age = p["age_secs"]
+            tid = p["thread_id"]
+            log_file = p["log_file"]
+
+            # 1. Reactive check: OAuth context-canceled bug already hit
+            matched = self.scan_log_for_bug(pid, log_file)
+            if matched:
+                self.terminate_pid(pid, f"reactive_oauth_context_canceled ({matched})", tid)
+                continue
+
+            # 2. Proactive recycle: >= 50 min old and thread is confirmed idle
+            if age >= RECYCLE_IDLE_AGE_SECS:
+                is_idle, detail = get_thread_idle_state(tid)
+                if is_idle is True:
+                    self.terminate_pid(pid, f"proactive_idle_recycle age={age}s ({detail})", tid)
+                else:
+                    self.logger.debug(
+                        "Skipping proactive recycle for pid=%d age=%ds thread=%s (%s)",
+                        pid,
+                        age,
+                        tid,
+                        detail,
+                    )
+
+
+def print_status() -> int:
+    host = f"macOS ({platform.node()})" if IS_MAC else f"Linux ({platform.node()})"
+    print(f"Host: {host}")
+    print(f"State DB: {STATE_DB} ({'present' if STATE_DB.exists() else 'missing'})")
+    print(f"Log file: {LOG_PATH}")
+    print(f"Policy: proactive recycle idle >= {RECYCLE_IDLE_AGE_SECS // 60}m | reactive kill on OAuth context-canceled (poll {POLL_INTERVAL_SECS}s)")
+
+    # Check if watchdog daemon is running
+    try:
+        out = subprocess.check_output(["ps", "-u", str(os.getuid()), "-o", "pid=,etime=,command="], text=True)
+        daemons = [
+            l.strip()
+            for l in out.splitlines()
+            if "agy-acp-watchdog" in l and "--status" not in l and "--once" not in l and str(os.getpid()) not in l.split()[:1]
+        ]
+    except Exception:
+        daemons = []
+    print(f"Watchdog daemon: {'RUNNING (' + daemons[0].split()[0] + ', up ' + daemons[0].split()[1] + ')' if daemons else 'NOT RUNNING'}")
+
+    procs = list_acp_processes()
+    print(f"Active antigravity acp processes: {len(procs)}")
+    for p in procs:
+        is_idle, detail = get_thread_idle_state(p["thread_id"])
+        rem = max(0, RECYCLE_IDLE_AGE_SECS - p["age_secs"])
+        print(
+            f"  pid={p['pid']} age={p['age_secs']}s (idle-recycle in {rem}s) "
+            f"thread={p['thread_id']} state={detail} log={p['log_file'].name if p['log_file'] else 'none'}"
+        )
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Auto-heal watchdog for Antigravity ACP 1h OAuth bug.")
+    parser.add_argument("--once", action="store_true", help="Run a single scan pass and exit.")
+    parser.add_argument("--dry-run", action="store_true", help="Log actions without sending SIGTERM.")
+    parser.add_argument("--status", action="store_true", help="Show watchdog & active ACP process status.")
+    parser.add_argument("--verbose", "-v", action="store_true", help="Enable debug logging.")
+    args = parser.parse_args()
+
+    if args.status:
+        return print_status()
+
+    logger = setup_logging(verbose=args.verbose)
+    wd = Watchdog(logger=logger, dry_run=args.dry_run)
+
+    if args.once:
+        wd.tick()
+        return 0
+
+    stop = False
+
+    def handle_sig(_signum, _frame):
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGINT, handle_sig)
+
+    logger.info(
+        "Started agy-acp-watchdog (host=%s, poll=%ds, proactive_idle_recycle=%ds)",
+        platform.node(),
+        POLL_INTERVAL_SECS,
+        RECYCLE_IDLE_AGE_SECS,
+    )
+    while not stop:
+        try:
+            wd.tick()
+        except Exception as exc:
+            logger.exception("Watchdog tick failed: %s", exc)
+        for _ in range(POLL_INTERVAL_SECS):
+            if stop:
+                break
+            time.sleep(1)
+
+    logger.info("Stopped agy-acp-watchdog cleanly.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
