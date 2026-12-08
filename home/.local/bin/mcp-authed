@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Generic stdio wrapper for header-authenticated Streamable HTTP MCP servers.
+# Reads headers from a 0600 local file so secrets never enter agent configs, git, or ps argv.
+#
+# Usage: mcp-authed <https-url> <header-file> [extra mcp-remote args...]
+set -euo pipefail
+
+if [ $# -lt 2 ]; then
+  echo "usage: mcp-authed <https-url> <header-file> [extra mcp-remote args...]" >&2
+  exit 2
+fi
+
+URL="$1"
+RAW_HEADER_FILE="$2"
+shift 2
+
+case "$RAW_HEADER_FILE" in
+  "~/"*) HEADER_FILE="$HOME/${RAW_HEADER_FILE#\~/}" ;;
+  "\$HOME/"*) HEADER_FILE="$HOME/${RAW_HEADER_FILE#\$HOME/}" ;;
+  *) HEADER_FILE="$RAW_HEADER_FILE" ;;
+esac
+
+# GUI apps and non-login shells often start with a minimal PATH.
+for dir in "$HOME/.local/bin" "$HOME/.proto/shims" "$HOME/Library/pnpm" "$HOME/.npm-global/bin" /opt/homebrew/bin /usr/local/bin; do
+  if [ -d "$dir" ]; then
+    case ":$PATH:" in
+      *":$dir:"*) ;;
+      *) PATH="$dir:$PATH" ;;
+    esac
+  fi
+done
+export PATH
+
+if [ ! -f "$HEADER_FILE" ] || ! grep -q '^[[:space:]]*[^#[:space:]]' "$HEADER_FILE" 2>/dev/null; then
+  echo "mcp-authed: header file missing or empty: $HEADER_FILE" >&2
+  echo "Populate it with: sync-mcps --set-bearer <server-name>" >&2
+  exit 1
+fi
+
+if command -v mcp-remote >/dev/null 2>&1; then
+  exec mcp-remote "$URL" --transport http-only --header-file "$HEADER_FILE" "$@"
+elif command -v npx >/dev/null 2>&1; then
+  exec npx -y mcp-remote "$URL" --transport http-only --header-file "$HEADER_FILE" "$@"
+else
+  echo "mcp-authed: neither mcp-remote nor npx found on PATH ($PATH)" >&2
+  exit 1
+fi
