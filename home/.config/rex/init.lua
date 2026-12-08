@@ -28,3 +28,6 @@ local pierce_special_1 = {
 rex.bind("cmd+shift+t", function()
   rex.block.call("com.superlogical.terminal", "set_theme", pierce_special_1)
 end)
+
+-- Truth Systems Rex actions (also loads plannotator actions).
+require("ts-hq")
