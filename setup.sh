@@ -65,7 +65,7 @@ echo "== [6/14] globals + cursor extensions"
 # matches .bash_profile, which isn't applied until step 8
 export PNPM_HOME="$HOME/Library/pnpm"
 export PATH="$PNPM_HOME/bin:$PATH"
-pnpm add -g sst tsx typescript || note_fail "pnpm globals"
+pnpm add -g sst tsx typescript mcp-remote || note_fail "pnpm globals"
 uv tool install tox || note_fail "uv: tox"
 # Cursor's python.defaultInterpreterPath points at ~/.local/bin/python3.14
 uv python install 3.14 --default || note_fail "uv: python 3.14"
@@ -191,6 +191,10 @@ elif [ ! -f "$CLAUDE_JSON" ]; then
 elif [ "$(jq -r '.theme // empty' "$CLAUDE_JSON")" != "auto" ]; then
     jq '.theme = "auto"' "$CLAUDE_JSON" > "$CLAUDE_JSON.tmp" && mv "$CLAUDE_JSON.tmp" "$CLAUDE_JSON" \
         || { rm -f "$CLAUDE_JSON.tmp"; note_fail "Claude Code theme"; }
+fi
+# Apply machine-local MCP catalog across agy, claude, codex, cursor when present
+if [ -x "$HOME/.local/bin/sync-mcps" ] && [ -f "$HOME/.config/sync-mcps/servers.json" ]; then
+    "$HOME/.local/bin/sync-mcps" --local-only || note_fail "sync-mcps"
 fi
 
 echo "== [9/14] script clones (~/scripts)"

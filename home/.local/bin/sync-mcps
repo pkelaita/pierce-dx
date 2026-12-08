@@ -1,0 +1,643 @@
+#!/usr/bin/env bash
+# Syncs MCP server definitions (and optional 0600 header/OAuth files) across local
+# agent harnesses (Antigravity/T3 Code, Claude Code, Codex, Cursor) and mirrors
+# them from the primary Mac to a remote Linux dev host over Rex.
+#
+# All org/machine-specific URLs live in $SYNC_MCPS_CONFIG (default
+# ~/.config/sync-mcps/servers.json, mode 0600, never committed). Example:
+#   {
+#     "rexHost": "my-remote",
+#     "localLabel": "My Mac",
+#     "remoteLabel": "Remote",
+#     "servers": {
+#       "example-oauth": { "url": "https://mcp.example.com/mcp" },
+#       "example-bearer": {
+#         "url": "https://obs.example.com/api/mcp",
+#         "headerFile": "~/.config/sync-mcps/headers/example-bearer.headers"
+#       }
+#     }
+#   }
+set -euo pipefail
+
+CONFIG_REL=".config/sync-mcps/servers.json"
+CONFIG_PATH="${SYNC_MCPS_CONFIG:-$HOME/$CONFIG_REL}"
+AUTH_AGY_ENV="${AUTH_AGY_ENV_FILE:-$HOME/.config/auth-agy/env}"
+REX_SESSION="sync-mcps"
+
+# Standard tool paths for non-login shells.
+for dir in "$HOME/.local/bin" "$HOME/.proto/shims" "$HOME/Library/pnpm" "$HOME/.npm-global/bin" /opt/homebrew/bin /usr/local/bin; do
+  if [ -d "$dir" ]; then
+    case ":$PATH:" in
+      *":$dir:"*) ;;
+      *) PATH="$dir:$PATH" ;;
+    esac
+  fi
+done
+export PATH
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  HOST_ROLE="primary"
+else
+  HOST_ROLE="remote"
+fi
+
+MODE="apply"
+LOCAL_ONLY=false
+NO_VERIFY=false
+TARGET_SERVER=""
+
+usage() {
+  cat <<'EOF'
+Usage: sync-mcps [options]
+
+Applies ~/.config/sync-mcps/servers.json across local agent harnesses
+(Antigravity + T3 Code, Claude Code, Codex, Cursor) and, on macOS, mirrors
+scripts, catalog, and 0600 header files to the remote host over Rex.
+
+Options:
+  --check                 Verify local (and on macOS, remote) MCP wiring and header files.
+  --local-only            Skip remote Rex sync/check (default on Linux).
+  --set-bearer <name>     Prompt for a Bearer token, write its 0600 header file, verify
+                          HTTP 200 against the MCP endpoint, apply, and sync to remote.
+  --no-verify             With --set-bearer, skip the live HTTP check.
+  --sync-auth             [Mac] Mirror ~/.mcp-auth OAuth tokens (0600) to the remote host.
+  --pull-from-remote      [Mac] Pull servers.json (and any missing header files) from the
+                          remote host over Rex, then apply locally.
+  -h, --help              Show this help message.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) MODE="check" ;;
+    --local-only) LOCAL_ONLY=true ;;
+    --no-verify) NO_VERIFY=true ;;
+    --set-bearer)
+      [ $# -ge 2 ] || { echo "ERROR: --set-bearer requires a server name" >&2; exit 2; }
+      MODE="set-bearer"
+      TARGET_SERVER="$2"
+      shift
+      ;;
+    --sync-auth) MODE="sync-auth" ;;
+    --pull-from-remote) MODE="pull-from-remote" ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+# Read host metadata from servers.json, falling back to auth-agy/env so zero extra config is needed.
+REX_HOST=""
+LOCAL_LABEL="Local"
+REMOTE_LABEL="Remote"
+if [ -f "$AUTH_AGY_ENV" ]; then
+  # shellcheck source=/dev/null
+  source "$AUTH_AGY_ENV"
+  REX_HOST="${AUTH_AGY_REX_HOST:-}"
+  LOCAL_LABEL="${AUTH_AGY_LOCAL_LABEL:-$LOCAL_LABEL}"
+  REMOTE_LABEL="${AUTH_AGY_REMOTE_LABEL:-$REMOTE_LABEL}"
+fi
+if [ -f "$CONFIG_PATH" ]; then
+  eval "$(python3 - "$CONFIG_PATH" <<'PY'
+import json, shlex, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+for key, var in [("rexHost", "REX_HOST"), ("localLabel", "LOCAL_LABEL"), ("remoteLabel", "REMOTE_LABEL")]:
+    val = data.get(key)
+    if isinstance(val, str) and val:
+        print(f"{var}={shlex.quote(val)}")
+PY
+)"
+fi
+
+if [ "$HOST_ROLE" = "primary" ]; then
+  HOST_LABEL="$LOCAL_LABEL"
+else
+  HOST_LABEL="$REMOTE_LABEL"
+fi
+
+# --- Rex transport (matches auth-agy) ---
+remote_ready() {
+  command -v rex >/dev/null 2>&1 && [ -n "$REX_HOST" ] || return 2
+  local sessions
+  sessions="$(cd /tmp && rex -S "$REX_HOST" ls 2>/dev/null)" || return 1
+  if ! awk 'NR>1 {print $1}' <<<"$sessions" | grep -qx "$REX_SESSION"; then
+    (cd /tmp && rex -S "$REX_HOST" new "$REX_SESSION" >/dev/null 2>&1) || return 1
+  fi
+}
+
+remote_run() {
+  local out="/tmp/sync-mcps-remote.$$.$RANDOM.out" local_out rc=0
+  local_out="$(mktemp)"
+  (cd /tmp && rex -S "$REX_HOST" run -s "$REX_SESSION" --wait --focus=false --label sync-mcps -- \
+    bash -lc "( $1 ) >$out 2>&1") >/dev/null 2>&1 || rc=$?
+  (cd /tmp && rex -S "$REX_HOST" cp ":$out" "$local_out") >/dev/null 2>&1 && cat "$local_out"
+  rm -f "$local_out"
+  (cd /tmp && rex -S "$REX_HOST" run -s "$REX_SESSION" --wait --focus=false -- rm -f "$out") >/dev/null 2>&1 || true
+  return "$rc"
+}
+
+remote_put() {
+  local src="$1" rel="$2" mode="$3"
+  remote_run "mkdir -p \"\$HOME/$(dirname "$rel")\"" >/dev/null || return 1
+  local remote_home
+  remote_home="$(remote_run 'printf %s "$HOME"')" && [ -n "$remote_home" ] || return 1
+  (cd /tmp && rex -S "$REX_HOST" cp "$src" ":$remote_home/$rel") >/dev/null 2>&1 || return 1
+  remote_run "chmod $mode \"\$HOME/$rel\"" >/dev/null
+}
+
+remote_get() {
+  local rel="$1" dest="$2" mode="$3"
+  local remote_home
+  remote_home="$(remote_run 'printf %s "$HOME"')" && [ -n "$remote_home" ] || return 1
+  mkdir -p "$(dirname "$dest")"
+  (cd /tmp && rex -S "$REX_HOST" cp ":$remote_home/$rel" "$dest") >/dev/null 2>&1 || return 1
+  chmod "$mode" "$dest"
+}
+
+apply_local() {
+  if [ ! -f "$CONFIG_PATH" ]; then
+    echo "$HOST_LABEL: no MCP catalog at $CONFIG_PATH (skipping)" >&2
+    return 1
+  fi
+  python3 - "$CONFIG_PATH" "$HOME" "$HOST_LABEL" <<'PY'
+import glob, json, os, re, sys, tempfile, time
+
+config_path, home, label = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(config_path) as f:
+    catalog = json.load(f)
+
+servers = catalog.get("servers", {})
+if not isinstance(servers, dict) or not servers:
+    sys.exit(f"{label}: servers.json has no servers")
+
+mcp_authed = os.path.join(home, ".local", "bin", "mcp-authed")
+
+def expand_path(p):
+    if p.startswith("~/"):
+        return os.path.join(home, p[2:])
+    if p.startswith("$HOME/"):
+        return os.path.join(home, p[6:])
+    return p
+
+def entry_for(spec):
+    url = spec["url"]
+    header_file = spec.get("headerFile")
+    if header_file:
+        return mcp_authed, [url, expand_path(header_file)]
+    return "mcp-remote", [url, "--transport", "http-only"]
+
+def atomic_write(path, content, mode=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    existing_mode = None
+    if os.path.exists(path):
+        existing_mode = os.stat(path).st_mode & 0o777
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=f".{os.path.basename(path)}.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+        os.chmod(tmp, mode if mode is not None else (existing_mode if existing_mode is not None else 0o644))
+        os.replace(tmp, path)
+    except Exception:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+# 1. Antigravity (~/.gemini/config/mcp_config.json) + T3 Code symlink bridge
+agy_path = os.path.join(home, ".gemini", "config", "mcp_config.json")
+agy_data = {}
+if os.path.exists(agy_path):
+    with open(agy_path) as f:
+        agy_data = json.load(f)
+agy_servers = agy_data.setdefault("mcpServers", {})
+for name, spec in servers.items():
+    cmd, args = entry_for(spec)
+    agy_servers[name] = {"command": cmd, "args": args}
+atomic_write(agy_path, json.dumps(agy_data, indent=2) + "\n", mode=0o600)
+
+for cfg_dir in glob.glob(os.path.join(home, ".t3/userdata/providers/antigravity/*/config")):
+    link = os.path.join(cfg_dir, "mcp_config.json")
+    if os.path.islink(link) or not os.path.exists(link):
+        if os.path.islink(link):
+            os.unlink(link)
+        os.symlink(agy_path, link)
+
+# 2. Claude Code (~/.claude.json) — preserve all machine state, retry if running Claude rewrites it
+claude_path = os.path.join(home, ".claude.json")
+for attempt in range(8):
+    before_mtime = os.stat(claude_path).st_mtime_ns if os.path.exists(claude_path) else None
+    claude_data = {}
+    if os.path.exists(claude_path):
+        try:
+            with open(claude_path) as f:
+                claude_data = json.load(f)
+        except ValueError:
+            time.sleep(0.2)
+            continue
+    claude_servers = claude_data.setdefault("mcpServers", {})
+    for name, spec in servers.items():
+        cmd, args = entry_for(spec)
+        claude_servers[name] = {"type": "stdio", "command": cmd, "args": args}
+    out = json.dumps(claude_data, indent=2) + "\n"
+    if before_mtime is not None and os.stat(claude_path).st_mtime_ns != before_mtime:
+        time.sleep(0.2)
+        continue
+    atomic_write(claude_path, out)
+    break
+else:
+    sys.exit(f"{label}: could not safely update {claude_path}")
+
+# 3. Codex (~/.codex/config.toml) — update [mcp_servers.<name>] blocks in-place and validate TOML
+codex_path = os.path.join(home, ".codex", "config.toml")
+existing_lines = []
+if os.path.exists(codex_path):
+    with open(codex_path) as f:
+        existing_lines = f.read().splitlines()
+
+def toml_key(name):
+    if re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        return name
+    return json.dumps(name)
+
+def render_block(name, spec):
+    cmd, args = entry_for(spec)
+    return [
+        f"[mcp_servers.{toml_key(name)}]",
+        f"command = {json.dumps(cmd)}",
+        f"args = [{', '.join(json.dumps(a) for a in args)}]",
+    ]
+
+header_re = re.compile(r"^\s*\[mcp_servers\.(\"[^\"]+\"|[A-Za-z0-9_-]+)\]\s*$")
+any_table_re = re.compile(r"^\s*\[")
+
+managed_names = set(servers.keys())
+out_lines = []
+seen = set()
+i = 0
+last_mcp_out_idx = None
+
+while i < len(existing_lines):
+    m = header_re.match(existing_lines[i])
+    if m:
+        raw_name = m.group(1)
+        name = json.loads(raw_name) if raw_name.startswith('"') else raw_name
+        j = i + 1
+        while j < len(existing_lines) and not any_table_re.match(existing_lines[j]):
+            j += 1
+        if name in managed_names:
+            if name not in seen:
+                out_lines.extend(render_block(name, servers[name]))
+                out_lines.append("")
+                seen.add(name)
+                last_mcp_out_idx = len(out_lines)
+            i = j
+            continue
+        else:
+            out_lines.extend(existing_lines[i:j])
+            last_mcp_out_idx = len(out_lines)
+            i = j
+            continue
+    out_lines.append(existing_lines[i])
+    i += 1
+
+missing_blocks = []
+for name, spec in servers.items():
+    if name not in seen:
+        missing_blocks.extend(render_block(name, spec))
+        missing_blocks.append("")
+
+if missing_blocks:
+    if last_mcp_out_idx is not None:
+        if last_mcp_out_idx > 0 and out_lines[last_mcp_out_idx - 1].strip() != "":
+            missing_blocks.insert(0, "")
+        out_lines[last_mcp_out_idx:last_mcp_out_idx] = missing_blocks
+    else:
+        if out_lines and out_lines[-1].strip() != "":
+            out_lines.append("")
+        out_lines.extend(missing_blocks)
+
+# Collapse trailing blank lines to a single newline
+while len(out_lines) > 1 and out_lines[-1] == "" and out_lines[-2] == "":
+    out_lines.pop()
+new_toml = "\n".join(out_lines).rstrip("\n") + "\n"
+
+try:
+    import tomllib
+    tomllib.loads(new_toml)
+except ImportError:
+    pass
+
+atomic_write(codex_path, new_toml, mode=0o600)
+
+# 4. Cursor (~/.cursor/mcp.json) — only if Cursor config dir exists on this machine
+cursor_dir = os.path.join(home, ".cursor")
+updated = ["agy", "claude", "codex"]
+if os.path.isdir(cursor_dir):
+    cursor_path = os.path.join(cursor_dir, "mcp.json")
+    cursor_data = {}
+    if os.path.exists(cursor_path):
+        with open(cursor_path) as f:
+            cursor_data = json.load(f)
+    cursor_servers = cursor_data.setdefault("mcpServers", {})
+    for name, spec in servers.items():
+        cmd, args = entry_for(spec)
+        cursor_servers[name] = {"command": cmd, "args": args}
+    atomic_write(cursor_path, json.dumps(cursor_data, indent=2) + "\n", mode=0o600)
+    updated.append("cursor")
+
+print(f"{label}: applied {len(servers)} MCP servers to {', '.join(updated)}")
+PY
+}
+
+check_local() {
+  if [ ! -f "$CONFIG_PATH" ]; then
+    echo "$HOST_LABEL: MISSING catalog ($CONFIG_PATH)"
+    return 1
+  fi
+  python3 - "$CONFIG_PATH" "$HOME" "$HOST_LABEL" <<'PY'
+import json, os, re, shutil, sys
+
+config_path, home, label = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(config_path) as f:
+    catalog = json.load(f)
+servers = catalog.get("servers", {})
+
+def expand_path(p):
+    if p.startswith("~/"):
+        return os.path.join(home, p[2:])
+    if p.startswith("$HOME/"):
+        return os.path.join(home, p[6:])
+    return p
+
+ok = True
+mcp_remote = shutil.which("mcp-remote")
+mcp_authed = os.path.join(home, ".local", "bin", "mcp-authed")
+print(f"=== {label} ===")
+print(f"  mcp-remote: {mcp_remote or 'MISSING (will fall back to npx)'}")
+print(f"  mcp-authed: {'OK' if os.access(mcp_authed, os.X_OK) else 'MISSING'}")
+if not os.access(mcp_authed, os.X_OK):
+    ok = False
+
+def read_json_servers(path):
+    if not os.path.exists(path):
+        return set()
+    try:
+        with open(path) as f:
+            return set((json.load(f).get("mcpServers") or {}).keys())
+    except Exception:
+        return set()
+
+def read_codex_servers(path):
+    if not os.path.exists(path):
+        return set()
+    found = set()
+    with open(path) as f:
+        for line in f:
+            m = re.match(r"^\s*\[mcp_servers\.(\"[^\"]+\"|[A-Za-z0-9_-]+)\]\s*$", line)
+            if m:
+                raw = m.group(1)
+                found.add(json.loads(raw) if raw.startswith('"') else raw)
+    return found
+
+harnesses = [
+    ("agy", read_json_servers(os.path.join(home, ".gemini/config/mcp_config.json"))),
+    ("claude", read_json_servers(os.path.join(home, ".claude.json"))),
+    ("codex", read_codex_servers(os.path.join(home, ".codex/config.toml"))),
+]
+if os.path.isdir(os.path.join(home, ".cursor")):
+    harnesses.append(("cursor", read_json_servers(os.path.join(home, ".cursor/mcp.json"))))
+
+for name, spec in servers.items():
+    missing_h = [h for h, present in harnesses if name not in present]
+    h_status = "wired" if not missing_h else f"MISSING in {','.join(missing_h)}"
+    if missing_h:
+        ok = False
+    hf = spec.get("headerFile")
+    if hf:
+        full_hf = expand_path(hf)
+        if os.path.isfile(full_hf) and os.path.getsize(full_hf) > 0:
+            mode = oct(os.stat(full_hf).st_mode & 0o777)
+            k_status = f"key OK ({mode})"
+        else:
+            k_status = f"KEY MISSING ({hf})"
+            ok = False
+    else:
+        k_status = "oauth"
+    print(f"  {name:24s}  {h_status:20s}  {k_status}")
+
+sys.exit(0 if ok else 1)
+PY
+}
+
+sync_to_remote() {
+  local rc=0
+  remote_ready || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    echo "$REMOTE_LABEL: SKIPPED (rex CLI or rexHost not configured)"
+    return 2
+  elif [ "$rc" -ne 0 ]; then
+    echo "$REMOTE_LABEL: UNREACHABLE (rex host $REX_HOST)" >&2
+    return 1
+  fi
+
+  echo "Syncing MCP scripts, catalog, and header files to $REMOTE_LABEL (rex host $REX_HOST)..."
+  remote_put "$HOME/.local/bin/mcp-authed" ".local/bin/mcp-authed" 755 || return 1
+  remote_put "$HOME/.local/bin/sync-mcps" ".local/bin/sync-mcps" 755 || return 1
+  remote_put "$CONFIG_PATH" "$CONFIG_REL" 600 || return 1
+
+  # Mirror every configured headerFile that exists locally (0600, relative to $HOME).
+  while IFS=$'\t' read -r local_hf rel_hf; do
+    [ -n "$local_hf" ] || continue
+    if [ -f "$local_hf" ] && [ -s "$local_hf" ]; then
+      remote_put "$local_hf" "$rel_hf" 600 || return 1
+    fi
+  done < <(python3 - "$CONFIG_PATH" "$HOME" <<'PY'
+import json, os, sys
+with open(sys.argv[1]) as f:
+    servers = json.load(f).get("servers", {})
+home = sys.argv[2]
+for spec in servers.values():
+    hf = spec.get("headerFile")
+    if not hf:
+        continue
+    if hf.startswith("~/"):
+        rel = hf[2:]
+        full = os.path.join(home, rel)
+    elif hf.startswith("$HOME/"):
+        rel = hf[6:]
+        full = os.path.join(home, rel)
+    else:
+        full = hf
+        rel = os.path.relpath(full, home)
+    print(f"{full}\t{rel}")
+PY
+)
+
+  remote_run '"$HOME/.local/bin/sync-mcps" --local-only'
+}
+
+sync_auth_to_remote() {
+  if [ "$HOST_ROLE" != "primary" ]; then
+    echo "ERROR: --sync-auth runs on $LOCAL_LABEL (macOS)." >&2
+    exit 2
+  fi
+  if [ ! -d "$HOME/.mcp-auth" ]; then
+    echo "ERROR: $HOME/.mcp-auth not found." >&2
+    exit 1
+  fi
+  remote_ready || { echo "ERROR: $REMOTE_LABEL (rex host $REX_HOST) is unreachable." >&2; exit 1; }
+  echo "Syncing ~/.mcp-auth OAuth cache to $REMOTE_LABEL (rex host $REX_HOST)..."
+  local tar_tmp
+  tar_tmp="$(mktemp)"
+  chmod 600 "$tar_tmp"
+  tar -czf "$tar_tmp" -C "$HOME" .mcp-auth
+  remote_put "$tar_tmp" ".mcp-auth-sync.tgz" 600
+  rm -f "$tar_tmp"
+  remote_run 'umask 077 && tar -xzf "$HOME/.mcp-auth-sync.tgz" -C "$HOME" && rm -f "$HOME/.mcp-auth-sync.tgz" && chmod 700 "$HOME/.mcp-auth"'
+  echo "$REMOTE_LABEL: synced ~/.mcp-auth"
+}
+
+pull_from_remote() {
+  if [ "$HOST_ROLE" != "primary" ]; then
+    echo "ERROR: --pull-from-remote runs on $LOCAL_LABEL (macOS)." >&2
+    exit 2
+  fi
+  remote_ready || { echo "ERROR: $REMOTE_LABEL (rex host $REX_HOST) is unreachable." >&2; exit 1; }
+  echo "Pulling $CONFIG_REL from $REMOTE_LABEL (rex host $REX_HOST)..."
+  remote_get "$CONFIG_REL" "$CONFIG_PATH" 600
+  # Pull any header files that already exist remotely and are missing locally.
+  while IFS=$'\t' read -r local_hf rel_hf; do
+    [ -n "$local_hf" ] || continue
+    if [ ! -s "$local_hf" ]; then
+      if remote_run "[ -s \"\$HOME/$rel_hf\" ]" >/dev/null 2>&1; then
+        remote_get "$rel_hf" "$local_hf" 600 || true
+      fi
+    fi
+  done < <(python3 - "$CONFIG_PATH" "$HOME" <<'PY'
+import json, os, sys
+with open(sys.argv[1]) as f:
+    servers = json.load(f).get("servers", {})
+home = sys.argv[2]
+for spec in servers.values():
+    hf = spec.get("headerFile")
+    if not hf:
+        continue
+    if hf.startswith("~/"):
+        rel = hf[2:]
+        full = os.path.join(home, rel)
+    elif hf.startswith("$HOME/"):
+        rel = hf[6:]
+        full = os.path.join(home, rel)
+    else:
+        full = hf
+        rel = os.path.relpath(full, home)
+    print(f"{full}\t{rel}")
+PY
+)
+  apply_local
+}
+
+set_bearer_token() {
+  local name="$1"
+  if [ ! -f "$CONFIG_PATH" ]; then
+    echo "ERROR: MCP catalog not found at $CONFIG_PATH" >&2
+    exit 1
+  fi
+  local info url header_file
+  info="$(python3 - "$CONFIG_PATH" "$HOME" "$name" <<'PY'
+import json, os, sys
+with open(sys.argv[1]) as f:
+    servers = json.load(f).get("servers", {})
+home, name = sys.argv[2], sys.argv[3]
+if name not in servers:
+    sys.exit(f"ERROR: server '{name}' not found in {sys.argv[1]} (available: {', '.join(servers)})")
+spec = servers[name]
+hf = spec.get("headerFile")
+if not hf:
+    sys.exit(f"ERROR: server '{name}' uses OAuth, not a headerFile")
+if hf.startswith("~/"):
+    hf = os.path.join(home, hf[2:])
+elif hf.startswith("$HOME/"):
+    hf = os.path.join(home, hf[6:])
+print(spec["url"])
+print(hf)
+PY
+)"
+  url="$(printf '%s\n' "$info" | sed -n '1p')"
+  header_file="$(printf '%s\n' "$info" | sed -n '2p')"
+
+  local token=""
+  if [ -t 0 ]; then
+    printf "Paste Bearer API key for %s (%s): " "$name" "$url" >&2
+    IFS= read -rs token
+    printf "\n" >&2
+  else
+    IFS= read -r token
+  fi
+  # Strip leading/trailing whitespace and optional "Bearer " prefix if pasted with it (POSIX BRE for BSD + GNU sed).
+  token="$(printf '%s' "$token" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^[Bb]earer[[:space:]][[:space:]]*//')"
+  if [ -z "$token" ]; then
+    echo "ERROR: empty token" >&2
+    exit 1
+  fi
+
+  if [ "$NO_VERIFY" = false ]; then
+    local http_code
+    http_code="$(curl -sS -o /dev/null -w "%{http_code}" -X POST "$url" \
+      -H "Content-Type: application/json" \
+      -H "Accept: application/json, text/event-stream" \
+      -H "Authorization: Bearer $token" \
+      -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"sync-mcps","version":"1.0.0"}}}')" || http_code="000"
+    if [ "$http_code" != "200" ]; then
+      echo "ERROR: $url returned HTTP $http_code (expected 200). Header file NOT written (pass --no-verify to override)." >&2
+      exit 1
+    fi
+    echo "Verified $name ($url): HTTP 200 OK"
+  fi
+
+  umask 077
+  mkdir -p "$(dirname "$header_file")"
+  printf 'Authorization: Bearer %s\n' "$token" > "$header_file"
+  chmod 600 "$header_file"
+  echo "Saved $header_file (0600)"
+
+  apply_local
+  if [ "$HOST_ROLE" = "primary" ] && [ "$LOCAL_ONLY" = false ]; then
+    sync_to_remote || true
+  fi
+}
+
+case "$MODE" in
+  check)
+    rc=0
+    check_local || rc=1
+    if [ "$HOST_ROLE" = "primary" ] && [ "$LOCAL_ONLY" = false ]; then
+      rrc=0
+      remote_ready || rrc=$?
+      if [ "$rrc" -eq 0 ]; then
+        remote_run '"$HOME/.local/bin/sync-mcps" --check --local-only' || rc=1
+      elif [ "$rrc" -eq 2 ]; then
+        echo "=== $REMOTE_LABEL: SKIPPED (rex CLI or rexHost not configured) ==="
+      else
+        echo "=== $REMOTE_LABEL: UNREACHABLE (rex host $REX_HOST) ==="
+        rc=1
+      fi
+    fi
+    exit "$rc"
+    ;;
+  set-bearer)
+    set_bearer_token "$TARGET_SERVER"
+    ;;
+  sync-auth)
+    sync_auth_to_remote
+    ;;
+  pull-from-remote)
+    pull_from_remote
+    ;;
+  apply)
+    apply_local
+    if [ "$HOST_ROLE" = "primary" ] && [ "$LOCAL_ONLY" = false ]; then
+      sync_to_remote
+    fi
+    ;;
+esac
