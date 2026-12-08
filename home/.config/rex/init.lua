@@ -7,6 +7,14 @@
 rex.bind("cmd+right", "client.tab.next")
 rex.bind("cmd+left", "client.tab.previous")
 
+-- Cmd+= / Cmd+- / Cmd+0 change the Font size setting, so every tab
+-- follows. The defaults (client.font.*) only zoom the current tab.
+local font_size = "client.setting.terminal.typography.size"
+rex.bind("cmd+=", font_size, { increase = 1 })
+rex.bind("shift+cmd+=", font_size, { increase = 1 })
+rex.bind("cmd+-", font_size, { decrease = 1 })
+rex.bind("cmd+0", font_size, { reset = true })
+
 -- Cmd+Shift+T applies the Pierce-Special-1 colors to the focused pane.
 -- Copied from ~/.config/ghostty/themes/Pierce-Special-1. Rex can't set a
 -- theme from init.lua, and set_theme has no selection colors, so those
