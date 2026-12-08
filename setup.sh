@@ -241,7 +241,7 @@ else
 fi
 
 echo "== [13/14] LaunchAgents"
-for agent_plist in com.kelaita.daily-up.plist com.kelaita.agy-acp-watchdog.plist; do
+for agent_plist in com.kelaita.daily-up.plist com.kelaita.agy-acp-watchdog.plist com.kelaita.auth-agy-ensure.plist; do
     launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/$agent_plist" 2>/dev/null
     launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$agent_plist" || note_fail "$agent_plist LaunchAgent"
 done

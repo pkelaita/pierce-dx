@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.kelaita.auth-agy-ensure</string>
+
+    <!-- Every 10 min: if this Mac's Google ADC is valid and the remote host's
+         (AUTH_AGY_REX_HOST in ~/.config/auth-agy/env) is not, push it over.
+         See auth-agy --help. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>$HOME/.local/bin/auth-agy</string>
+        <string>--ensure-remote</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>$HOME/.local/bin:$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartInterval</key>
+    <integer>600</integer>
+
+    <key>StandardOutPath</key>
+    <string>$HOME/Library/Logs/auth-agy-ensure.log</string>
+    <key>StandardErrorPath</key>
+    <string>$HOME/Library/Logs/auth-agy-ensure.log</string>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

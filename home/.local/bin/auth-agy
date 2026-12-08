@@ -1,0 +1,444 @@
+#!/usr/bin/env bash
+# Host-aware Google ADC refresher for Antigravity (agy) / T3 Code, mirrored
+# between a primary Mac (source of truth) and a remote Linux dev host reached
+# over Rex. After editing on the Mac, run: auth-agy --sync-skill
+#
+# Machine-specific values live in $AUTH_AGY_ENV_FILE (default
+# ~/.config/auth-agy/env, never committed). Example:
+#   AUTH_AGY_GCP_PROJECT=my-gcp-project      # required: ADC quota project
+#   AUTH_AGY_ACCOUNT=me@example.com          # Google account to sign in as
+#   AUTH_AGY_REX_HOST=my-remote              # `rex hosts` label of the remote host
+#   AUTH_AGY_LOCAL_LABEL="My Mac"            # names used in status output
+#   AUTH_AGY_REMOTE_LABEL="Remote"
+#   AUTH_AGY_OAUTH_CLIENT_FILE=~/.config/gws/client_secret.json  # optional Desktop OAuth client
+set -euo pipefail
+
+AUTH_AGY_ENV_FILE="${AUTH_AGY_ENV_FILE:-$HOME/.config/auth-agy/env}"
+ENV_REL=".config/auth-agy/env"
+# shellcheck source=/dev/null
+[[ -f "$AUTH_AGY_ENV_FILE" ]] && source "$AUTH_AGY_ENV_FILE"
+GCP_PROJECT="${AUTH_AGY_GCP_PROJECT:-}"
+ACCOUNT="${AUTH_AGY_ACCOUNT:-your Google account}"
+# The remote host is reached only through Rex (it may have no SSH).
+REX_HOST="${AUTH_AGY_REX_HOST:-}"
+REX_SESSION="auth-agy"
+LOCAL_LABEL="${AUTH_AGY_LOCAL_LABEL:-Local}"
+REMOTE_LABEL="${AUTH_AGY_REMOTE_LABEL:-Remote}"
+ADC_PATH="$HOME/.config/gcloud/application_default_credentials.json"
+# cloud-platform for Antigravity; drive, documents and spreadsheets so agents can
+# read and write Google Docs and Sheets (see the google-workspace skill).
+ADC_SCOPES="openid,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/sqlservice.login,https://www.googleapis.com/auth/drive,https://www.googleapis.com/auth/documents,https://www.googleapis.com/auth/spreadsheets"
+# Google blocks drive/spreadsheets for gcloud's default OAuth client, so log in
+# with our own Desktop OAuth client when present.
+OAUTH_CLIENT_FILE="${AUTH_AGY_OAUTH_CLIENT_FILE:-$HOME/.config/gws/client_secret.json}"
+OAUTH_CLIENT_FILE="${OAUTH_CLIENT_FILE/#\~/$HOME}"
+OAUTH_CLIENT_REL="${OAUTH_CLIENT_FILE#"$HOME"/}"
+CLIENT_ARGS=()
+[[ -f "$OAUTH_CLIENT_FILE" ]] && CLIENT_ARGS=(--client-id-file="$OAUTH_CLIENT_FILE")
+WORKSPACE_SKILL_REL=".agents/skills/google-workspace/SKILL.md"
+SKILL_REL=".agents/skills/auth-agy/SKILL.md"
+SCRIPT_REL=".local/bin/auth-agy"
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  HOST_ROLE="primary"
+  HOST_LABEL="$LOCAL_LABEL"
+else
+  HOST_ROLE="remote"
+  HOST_LABEL="$REMOTE_LABEL"
+fi
+
+MODE="auto"
+LOCAL_ONLY=false
+
+usage() {
+  cat <<'EOF'
+Usage: auth-agy [--check | --force | --sync-only | --sync-skill | --ensure-remote | --restart-acp] [--local-only]
+
+Host-aware helper that refreshes Google Cloud ADC for Antigravity / T3 Code
+and recovers from the 60-minute `antigravity acp` OAuth refresh bug.
+  - On the primary Mac: runs browser login and syncs ADC to the remote host (via Rex).
+  - On the remote Linux host: runs headless login (--no-launch-browser).
+Settings: ~/.config/auth-agy/env (see the header of this script).
+
+Options:
+  --check        Check ADC validity (and detect wedged local antigravity acp) without changing anything.
+  --force        Force a fresh OAuth login (and sync to the remote host on macOS).
+  --sync-only    [Mac] Skip login; sync local ADC to the remote host.
+  --local-only   [Mac] Only check/refresh this Mac; skip the remote host.
+  --restart-acp  Kill any running local `antigravity acp` daemon so T3 Code respawns it with a fresh OAuth token.
+  --sync-skill   [Mac] Mirror this script, its env file, SKILL.md files and the watchdog to the remote host.
+  --ensure-remote
+                 [Mac] Unattended (launchd com.kelaita.auth-agy-ensure, every 10 min):
+                 if this Mac's ADC is valid and the remote host's is not, sync it over.
+  -h, --help     Show this help message.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --check) MODE="check" ;;
+    --force) MODE="force" ;;
+    --sync-only) MODE="sync-only" ;;
+    --sync-skill) MODE="sync-skill" ;;
+    --ensure-remote) MODE="ensure-remote" ;;
+    --restart-acp) MODE="restart-acp" ;;
+    --local-only) LOCAL_ONLY=true ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+if [[ -z "$GCP_PROJECT" ]]; then
+  echo "ERROR: set AUTH_AGY_GCP_PROJECT in $AUTH_AGY_ENV_FILE (see the header of $0)." >&2
+  exit 2
+fi
+
+# Valid only if the token also carries the Docs/Sheets scopes, so an ADC
+# minted before they were added triggers a fresh login.
+check_local_adc() {
+  local token
+  token="$(gcloud auth application-default print-access-token 2>/dev/null)" || return 1
+  curl -fsS --data-urlencode "access_token=$token" https://oauth2.googleapis.com/tokeninfo 2>/dev/null \
+    | grep -q 'auth/spreadsheets'
+}
+
+# --- the remote host transport (Rex) ---
+# Returns 2 when rex is not installed, 1 when the host is unreachable.
+remote_ready() {
+  command -v rex >/dev/null 2>&1 && [[ -n "$REX_HOST" ]] || return 2
+  local sessions
+  sessions="$(cd /tmp && rex -S "$REX_HOST" ls 2>/dev/null)" || return 1
+  if ! awk 'NR>1 {print $1}' <<<"$sessions" | grep -qx "$REX_SESSION"; then
+    (cd /tmp && rex -S "$REX_HOST" new "$REX_SESSION" >/dev/null 2>&1) || return 1
+  fi
+}
+
+# Run a shell command on the remote host; prints its output, returns its exit code.
+# Runs as a hidden block in the dedicated "auth-agy" Rex session.
+remote_run() {
+  local out="/tmp/auth-agy-remote.$$.$RANDOM.out" local_out rc=0
+  local_out="$(mktemp)"
+  (cd /tmp && rex -S "$REX_HOST" run -s "$REX_SESSION" --wait --focus=false --label auth-agy -- \
+    bash -lc "( $1 ) >$out 2>&1") >/dev/null 2>&1 || rc=$?
+  (cd /tmp && rex -S "$REX_HOST" cp ":$out" "$local_out") >/dev/null 2>&1 && cat "$local_out"
+  rm -f "$local_out"
+  (cd /tmp && rex -S "$REX_HOST" run -s "$REX_SESSION" --wait --focus=false -- rm -f "$out") >/dev/null 2>&1 || true
+  return "$rc"
+}
+
+# Copy a local file to the remote host (remote path relative to $HOME) with mode $3.
+remote_put() {
+  local src="$1" rel="$2" mode="$3"
+  remote_run "mkdir -p \"\$HOME/$(dirname "$rel")\"" >/dev/null || return 1
+  local remote_home
+  remote_home="$(remote_run 'printf %s "$HOME"')" && [[ -n "$remote_home" ]] || return 1
+  (cd /tmp && rex -S "$REX_HOST" cp "$src" ":$remote_home/$rel") >/dev/null 2>&1 || return 1
+  remote_run "chmod $mode \"\$HOME/$rel\"" >/dev/null
+}
+
+# Valid only with the Docs/Sheets scopes, same as check_local_adc.
+check_remote_adc() {
+  local rc=0
+  remote_ready || rc=$?
+  [[ "$rc" -eq 0 ]] || return "$rc"
+  remote_run 'token="$(gcloud auth application-default print-access-token 2>/dev/null)" && curl -fsS --data-urlencode "access_token=$token" https://oauth2.googleapis.com/tokeninfo 2>/dev/null | grep -q auth/spreadsheets' >/dev/null
+}
+
+check_local_acp_wedged() {
+  python3 - "$HOME" <<'PY'
+import glob, os, re, subprocess, sys
+
+home = sys.argv[1]
+pattern = os.path.join(home, ".t3/userdata/providers/antigravity/*/antigravity-acp/log/acp-server-*-*.log")
+wedged = []
+for log_path in glob.glob(pattern):
+    m = re.search(r"-(\d+)\.log$", os.path.basename(log_path))
+    if not m:
+        continue
+    pid = m.group(1)
+    ps = subprocess.run(["ps", "-p", pid, "-o", "command="], capture_output=True, text=True)
+    if ps.returncode != 0 or "antigravity" not in ps.stdout or "acp" not in ps.stdout:
+        continue
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 65536))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        continue
+    for line in tail.splitlines():
+        if "Failed to get OAuth token:" in line and "context canceled" in line:
+            wedged.append(pid)
+            break
+
+if wedged:
+    print(" ".join(sorted(set(wedged))))
+    sys.exit(1)
+sys.exit(0)
+PY
+}
+
+restart_local_acp() {
+  local pids
+  pids="$(pgrep -f 'antigravity acp' 2>/dev/null || true)"
+  if [[ -n "$pids" ]]; then
+    pkill -f 'antigravity acp' 2>/dev/null || true
+    echo "$HOST_LABEL: restarted antigravity acp (pids: $(echo "$pids" | tr '\n' ' ' | xargs))"
+  else
+    echo "$HOST_LABEL: no running antigravity acp daemon"
+  fi
+}
+
+sync_to_remote() {
+  if [[ ! -f "$ADC_PATH" ]]; then
+    echo "ERROR: Local ADC file not found at $ADC_PATH" >&2
+    return 1
+  fi
+  local rc=0
+  remote_ready || rc=$?
+  if [[ "$rc" -eq 2 ]]; then
+    echo "$REMOTE_LABEL: SKIPPED (rex CLI not installed)"
+    return 2
+  elif [[ "$rc" -ne 0 ]]; then
+    return 1
+  fi
+  echo "Syncing ADC credentials to $REMOTE_LABEL (rex host $REX_HOST)..."
+  remote_put "$ADC_PATH" ".config/gcloud/application_default_credentials.json" 600 || return 1
+  # Our OAuth client, so a headless login on the remote host can request Drive/Sheets.
+  if [[ -f "$HOME/$OAUTH_CLIENT_REL" ]]; then
+    remote_put "$HOME/$OAUTH_CLIENT_REL" "$OAUTH_CLIENT_REL" 600 || return 1
+  fi
+  # ACP daemons cache auth at startup; T3 Code respawns them on the next message.
+  remote_run "pkill -f 'antigravity acp' || true" >/dev/null || true
+}
+
+sync_skill_to_remote() {
+  if [[ "$HOST_ROLE" != "primary" ]]; then
+    echo "ERROR: --sync-skill can only be run from $LOCAL_LABEL (macOS), which is the source of truth." >&2
+    exit 2
+  fi
+  if [[ ! -f "$HOME/$SCRIPT_REL" || ! -f "$HOME/$SKILL_REL" || ! -f "$HOME/$WORKSPACE_SKILL_REL" ]]; then
+    echo "ERROR: Expected $HOME/$SCRIPT_REL, $HOME/$SKILL_REL and $HOME/$WORKSPACE_SKILL_REL to exist." >&2
+    exit 1
+  fi
+  remote_ready || { echo "ERROR: $REMOTE_LABEL (rex host $REX_HOST) is unreachable." >&2; exit 1; }
+  echo "Mirroring auth-agy script and SKILL.md to $REMOTE_LABEL (rex host $REX_HOST)..."
+  remote_put "$HOME/$SCRIPT_REL" "$SCRIPT_REL" 755
+  [[ -f "$AUTH_AGY_ENV_FILE" ]] && remote_put "$AUTH_AGY_ENV_FILE" "$ENV_REL" 600
+  remote_put "$HOME/$SKILL_REL" "$SKILL_REL" 644
+  remote_put "$HOME/$WORKSPACE_SKILL_REL" "$WORKSPACE_SKILL_REL" 644
+  [[ -f "$HOME/.local/bin/agy-acp-watchdog" ]] && remote_put "$HOME/.local/bin/agy-acp-watchdog" ".local/bin/agy-acp-watchdog" 755
+  remote_run '
+    mkdir -p "$HOME/.claude/skills" "$HOME/.codex/skills"
+    for skill in auth-agy google-workspace; do
+      ln -sfn ../../.agents/skills/$skill "$HOME/.claude/skills/$skill"
+      ln -sfn "$HOME/.agents/skills/$skill" "$HOME/.codex/skills/$skill"
+      for cfg_dir in "$HOME"/.t3/userdata/providers/antigravity/*/config; do
+        if [[ -d "$cfg_dir" ]]; then
+          mkdir -p "$cfg_dir/skills"
+          ln -sfn "$HOME/.agents/skills/$skill" "$cfg_dir/skills/$skill"
+        fi
+      done
+    done' >/dev/null
+  echo "Synced auth-agy skill and script to $REMOTE_LABEL."
+}
+
+ensure_quota_project() {
+  local current
+  current="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("quota_project_id",""))' "$ADC_PATH" 2>/dev/null || true)"
+  if [[ "$current" != "$GCP_PROJECT" ]]; then
+    gcloud auth application-default set-quota-project "$GCP_PROJECT" >/dev/null 2>&1 || true
+  fi
+}
+
+login_local() {
+  if [[ "$HOST_ROLE" == "primary" ]]; then
+    echo "Starting Google browser login on $LOCAL_LABEL for project $GCP_PROJECT..."
+    echo "(Sign in as $ACCOUNT and click Allow.)"
+    # Unset BROWSER so macOS uses the real default browser instead of an agent wrapper.
+    env -u BROWSER gcloud auth application-default login --project="$GCP_PROJECT" --scopes="$ADC_SCOPES" ${CLIENT_ARGS[@]+"${CLIENT_ARGS[@]}"}
+  else
+    echo "Starting headless Google OAuth login on $HOST_LABEL for project $GCP_PROJECT..."
+    echo "(Open the URL in a browser, sign in as $ACCOUNT, click Allow, and paste the authorization code.)"
+    gcloud auth application-default login --no-launch-browser --project="$GCP_PROJECT" --scopes="$ADC_SCOPES" ${CLIENT_ARGS[@]+"${CLIENT_ARGS[@]}"}
+  fi
+  chmod 600 "$ADC_PATH"
+  ensure_quota_project
+  restart_local_acp
+}
+
+# --- --ensure-remote mode (unattended, launchd) ---
+if [[ "$MODE" == "ensure-remote" ]]; then
+  [[ "$HOST_ROLE" == "primary" ]] || { echo "ERROR: --ensure-remote runs on $LOCAL_LABEL." >&2; exit 2; }
+  check_local_adc || { echo "$(date -u +%FT%TZ) $LOCAL_LABEL ADC expired; run auth-agy (browser login)."; exit 0; }
+  rc=0
+  check_remote_adc || rc=$?
+  if [[ "$rc" -eq 1 ]]; then
+    ensure_quota_project
+    echo "$(date -u +%FT%TZ) $REMOTE_LABEL ADC expired or unreachable; syncing."
+    if sync_to_remote && check_remote_adc; then
+      echo "$(date -u +%FT%TZ) $REMOTE_LABEL: OK"
+    else
+      echo "$(date -u +%FT%TZ) $REMOTE_LABEL: UNREACHABLE"
+    fi
+  fi
+  exit 0
+fi
+
+# --- --restart-acp mode ---
+if [[ "$MODE" == "restart-acp" ]]; then
+  restart_local_acp
+  exit 0
+fi
+
+# --- --sync-skill mode ---
+if [[ "$MODE" == "sync-skill" ]]; then
+  sync_skill_to_remote
+  exit 0
+fi
+
+# --- Linux (the remote host) flow ---
+if [[ "$HOST_ROLE" != "primary" ]]; then
+  if [[ "$MODE" == "sync-only" ]]; then
+    echo "ERROR: --sync-only can only be run on $LOCAL_LABEL (macOS)." >&2
+    exit 2
+  fi
+
+  if [[ "$MODE" == "check" ]]; then
+    adc_ok=false
+    if check_local_adc; then
+      echo "$HOST_LABEL: OK"
+      adc_ok=true
+    else
+      echo "$HOST_LABEL: EXPIRED (or missing Docs/Sheets scopes)"
+    fi
+    if wedged_pids="$(check_local_acp_wedged)"; then
+      echo "$HOST_LABEL antigravity-acp: OK"
+    else
+      echo "$HOST_LABEL antigravity-acp: WEDGED (pids: $wedged_pids; run 'auth-agy --restart-acp')"
+      exit 1
+    fi
+    [[ "$adc_ok" == true ]]
+    exit $?
+  fi
+
+  need_login=false
+  if [[ "$MODE" == "force" ]]; then
+    need_login=true
+  elif ! check_local_adc; then
+    echo "$HOST_LABEL ADC is expired or missing Docs/Sheets scopes."
+    need_login=true
+  else
+    echo "$HOST_LABEL ADC is already valid."
+  fi
+
+  if [[ "$need_login" == true ]]; then
+    login_local
+    if ! check_local_adc; then
+      echo "ERROR: $HOST_LABEL ADC verification failed after login." >&2
+      exit 1
+    fi
+  elif ! check_local_acp_wedged >/dev/null; then
+    echo "$HOST_LABEL antigravity acp is wedged (60m OAuth refresh bug); restarting..."
+    restart_local_acp
+  fi
+
+  echo "$HOST_LABEL: OK"
+  exit 0
+fi
+
+# --- primary Mac flow ---
+if [[ "$MODE" == "check" ]]; then
+  local_ok=false
+  acp_ok=true
+  remote_ok=true
+  if check_local_adc; then
+    echo "$LOCAL_LABEL: OK"
+    local_ok=true
+  else
+    echo "$LOCAL_LABEL: EXPIRED (or missing Docs/Sheets scopes)"
+  fi
+  if wedged_pids="$(check_local_acp_wedged)"; then
+    echo "$LOCAL_LABEL antigravity-acp: OK"
+  else
+    echo "$LOCAL_LABEL antigravity-acp: WEDGED (pids: $wedged_pids; run 'auth-agy --restart-acp')"
+    acp_ok=false
+  fi
+  if [[ "$LOCAL_ONLY" == false ]]; then
+    rc=0
+    check_remote_adc || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      echo "$REMOTE_LABEL: OK"
+    elif [[ "$rc" -eq 2 ]]; then
+      echo "$REMOTE_LABEL: SKIPPED"
+    else
+      echo "$REMOTE_LABEL: EXPIRED (or missing Docs/Sheets scopes)"
+      remote_ok=false
+    fi
+  fi
+  [[ "$local_ok" == true && "$acp_ok" == true && "$remote_ok" == true ]]
+  exit $?
+fi
+
+if [[ "$MODE" == "sync-only" ]]; then
+  if ! check_local_adc; then
+    echo "ERROR: $LOCAL_LABEL ADC is expired; run auth-agy without --sync-only." >&2
+    exit 1
+  fi
+  ensure_quota_project
+  cc_status="OK"
+  cc_rc=0
+  sync_to_remote || cc_rc=$?
+  if [[ "$cc_rc" -eq 2 ]]; then
+    cc_status="SKIPPED"
+  elif [[ "$cc_rc" -ne 0 ]] || ! check_remote_adc; then
+    cc_status="UNREACHABLE"
+  fi
+
+  echo "$LOCAL_LABEL: OK | $REMOTE_LABEL: $cc_status"
+  exit 0
+fi
+
+need_login=false
+if [[ "$MODE" == "force" ]]; then
+  need_login=true
+elif ! check_local_adc; then
+  echo "$LOCAL_LABEL ADC is expired or missing Docs/Sheets scopes."
+  need_login=true
+else
+  echo "$LOCAL_LABEL ADC is valid."
+fi
+
+if [[ "$need_login" == true ]]; then
+  login_local
+  if ! check_local_adc; then
+    echo "ERROR: $LOCAL_LABEL ADC verification failed after login." >&2
+    exit 1
+  fi
+elif ! check_local_acp_wedged >/dev/null; then
+  echo "$LOCAL_LABEL antigravity acp is wedged (60m OAuth refresh bug); restarting..."
+  restart_local_acp
+fi
+
+if [[ "$LOCAL_ONLY" == true ]]; then
+  echo "$LOCAL_LABEL: OK (skipped remotes)"
+  exit 0
+fi
+
+cc_status="OK"
+cc_rc=0
+if [[ "$need_login" == true ]] || ! check_remote_adc; then
+  ensure_quota_project
+  sync_to_remote || cc_rc=$?
+  if [[ "$cc_rc" -eq 2 ]]; then
+    cc_status="SKIPPED"
+  elif [[ "$cc_rc" -ne 0 ]] || ! check_remote_adc; then
+    cc_status="UNREACHABLE"
+  fi
+else
+  echo "$REMOTE_LABEL ADC is already valid."
+fi
+
+echo "$LOCAL_LABEL: OK | $REMOTE_LABEL: $cc_status"
