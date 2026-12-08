@@ -181,6 +181,17 @@ while IFS= read -r -d '' src; do
     fi
 done < <(find "$REPO_DIR/home" -type f ! -name '.DS_Store' -print0 | sort -z)
 rm -rf "$RENDER_DIR"
+# Claude Code keeps its theme in ~/.claude.json, which is mostly machine state
+# (auth, projects), so set just that one key instead of vendoring the file
+CLAUDE_JSON="$HOME/.claude.json"
+if ! command -v jq >/dev/null 2>&1; then
+    note_fail "Claude Code theme: jq not found"
+elif [ ! -f "$CLAUDE_JSON" ]; then
+    printf '{\n  "theme": "auto"\n}\n' > "$CLAUDE_JSON" || note_fail "Claude Code theme"
+elif [ "$(jq -r '.theme // empty' "$CLAUDE_JSON")" != "auto" ]; then
+    jq '.theme = "auto"' "$CLAUDE_JSON" > "$CLAUDE_JSON.tmp" && mv "$CLAUDE_JSON.tmp" "$CLAUDE_JSON" \
+        || { rm -f "$CLAUDE_JSON.tmp"; note_fail "Claude Code theme"; }
+fi
 
 echo "== [9/14] script clones (~/scripts)"
 clone_or_pull() {
