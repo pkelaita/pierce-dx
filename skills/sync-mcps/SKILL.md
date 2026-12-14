@@ -9,7 +9,7 @@ Keeps every agent harness (`agy` + T3 Code, `claude`, `codex`, `cursor`) on both
 
 ## Files (all machine-local, `0600`, never in git)
 
-- `~/.config/sync-mcps/servers.json`: catalog of MCP servers plus optional `rexHost`, `localLabel`, `remoteLabel` (falls back to `~/.config/auth-agy/env` if omitted).
+- `~/.config/sync-mcps/servers.json`: catalog of MCP servers plus optional `rexHost`, `localLabel`, `remoteLabel`. Set `rexHost` to enable remote sync.
 - `~/.config/sync-mcps/headers/<name>.headers`: `Authorization: Bearer <key>` file read at runtime by `~/.local/bin/mcp-authed` via `mcp-remote --header-file`.
 - `~/.mcp-auth/`: OAuth token cache maintained by `mcp-remote`.
 
@@ -28,5 +28,5 @@ sync-mcps --pull-from-remote            # [Mac] bootstrap servers.json from remo
 
 - Adding a new MCP server: edit `~/.config/sync-mcps/servers.json` on the primary Mac, then run `sync-mcps`.
 - Adding a Bearer-authenticated server: give it a `"headerFile": "~/.config/sync-mcps/headers/<name>.headers"` entry in `servers.json`, then run `sync-mcps --set-bearer <name>`.
-- After updating MCP configs, restart running `agy` / `claude` / `codex` sessions (or `auth-agy --restart-acp` for T3 Code) so the new MCP servers are loaded.
+- After updating MCP configs, restart running `agy` / `claude` / `codex` sessions and T3 Code so the new MCP servers are loaded.
 - Never print contents of `*.headers` or `~/.mcp-auth/*`.

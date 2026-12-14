@@ -21,7 +21,6 @@ set -euo pipefail
 
 CONFIG_REL=".config/sync-mcps/servers.json"
 CONFIG_PATH="${SYNC_MCPS_CONFIG:-$HOME/$CONFIG_REL}"
-AUTH_AGY_ENV="${AUTH_AGY_ENV_FILE:-$HOME/.config/auth-agy/env}"
 REX_SESSION="sync-mcps"
 
 # Standard tool paths for non-login shells.
@@ -86,17 +85,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# Read host metadata from servers.json, falling back to auth-agy/env so zero extra config is needed.
+# Read host metadata from servers.json.
 REX_HOST=""
 LOCAL_LABEL="Local"
 REMOTE_LABEL="Remote"
-if [ -f "$AUTH_AGY_ENV" ]; then
-  # shellcheck source=/dev/null
-  source "$AUTH_AGY_ENV"
-  REX_HOST="${AUTH_AGY_REX_HOST:-}"
-  LOCAL_LABEL="${AUTH_AGY_LOCAL_LABEL:-$LOCAL_LABEL}"
-  REMOTE_LABEL="${AUTH_AGY_REMOTE_LABEL:-$REMOTE_LABEL}"
-fi
 if [ -f "$CONFIG_PATH" ]; then
   eval "$(python3 - "$CONFIG_PATH" <<'PY'
 import json, shlex, sys
@@ -116,7 +108,7 @@ else
   HOST_LABEL="$REMOTE_LABEL"
 fi
 
-# --- Rex transport (matches auth-agy) ---
+# --- Rex transport ---
 remote_ready() {
   command -v rex >/dev/null 2>&1 && [ -n "$REX_HOST" ] || return 2
   local sessions
