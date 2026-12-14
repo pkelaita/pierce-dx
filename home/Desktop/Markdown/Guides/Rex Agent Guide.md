@@ -1,6 +1,6 @@
 # Rex agent guide
 
-A session represents one workstream. Keep related shells, servers and agents in tabs or panes there. Always launch new agents in Rex with full permissions. For Codex, use `codex --dangerously-bypass-approvals-and-sandbox`.
+A session represents one workstream. Keep related shells, servers and agents in tabs or panes there. When launching a new agent in Rex, always do it with full permissions unless otherwise instructed by the user. For example, for Codex use `--dangerously-bypass-approvals-and-sandbox`, for claude use `--dangerously-skip-permissions`, and so on.
 
 | Shortcut | Action |
 | --- | --- |
