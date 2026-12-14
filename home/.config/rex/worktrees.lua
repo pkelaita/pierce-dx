@@ -6,20 +6,6 @@ local function run(cwd, argv)
   return (r.stdout:gsub("\n$", ""))
 end
 
-local function list(cwd)
-  local r = rex.exec({ "/usr/bin/git", "worktree", "list", "--porcelain", "-z" }, { cwd = cwd })
-  if not r or not r.ok then return {} end
-  local items = {}
-  for record in r.stdout:gmatch("(.-)%z%z") do
-    local path = record:match("^worktree ([^%z]+)")
-    local branch = record:match("%zbranch refs/heads/([^%z]+)")
-    if path and not record:find("%zprunable") and not record:find("%zbare") then
-      table.insert(items, { id = path, title = branch or "Detached HEAD", subtitle = path })
-    end
-  end
-  return items
-end
-
 local function create(cwd, name)
   local slug = name:lower():gsub("[^a-z0-9]+", "-"):sub(1,48):gsub("^%-",""):gsub("%-$","")
   if slug == "" then error("Use a worktree name with letters or numbers.", 0) end
@@ -39,4 +25,23 @@ local function create(cwd, name)
   end
   return path
 end
-return { list = list, create = create }
+
+local function newSession(ctx)
+  local process, err = rex.block.call("com.superlogical.terminal", "process", {block_id=ctx.block_id})
+  local cwd = process and process.foreground and process.foreground.cwd
+  if not cwd then error(err or "Focus a terminal in a Git repository.", 0) end
+  local name = rex.ui.input{title="New Session in Worktree", placeholder="Worktree name", confirm="Create"}
+  if not name then return end
+  name = name:match("^%s*(.-)%s*$")
+  if name == "" then return end
+  if #name > 128 then error("Session names must be at most 128 bytes.", 0) end
+
+  local path = create(cwd, name)
+  local layout = rex.layout.block{flavor="com.superlogical.terminal.shell", options={cwd=path}}
+  local session, why = rex.call("session.create", {label=name, initial_windows={{layout=layout}}})
+  if not session then error(why .. " Worktree kept at " .. path, 0) end
+  rex.client.queue("session.select", {session_id=session.session_id})
+end
+
+rex.action{name="new_session_in_worktree", title="New Session in Worktree…", category="Sessions",
+  description="Open a shell in a new Git worktree from HEAD.", run=newSession}
