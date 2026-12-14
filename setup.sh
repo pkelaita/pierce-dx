@@ -229,6 +229,7 @@ echo "== [12/14] Rex preferences + agent skill"
 # Rex is a manual install (README.md); skip until it's there
 REX_CLI="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 if [ -x "$REX_CLI" ]; then
+    "$REPO_DIR/scripts/install-plannotator-tui.sh" || note_fail "Plannotator TUI for the Rex guide"
     # Only sync appearance and activity preferences. Windows, sessions and hosts stay local.
     while read -r key type value; do
         defaults write com.superlogical.rex "$key" "$type" "$value" || note_fail "Rex pref: $key"

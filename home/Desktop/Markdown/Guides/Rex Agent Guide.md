@@ -1,5 +1,7 @@
 # Rex agent guide
 
+**⌘ G** opens this guide on the right of the current tab. Press **⌘ G** again to close it.
+
 Focus a terminal in your project. Press **⌘ ⇧ P**, type **agent**, then choose an action. **Esc** cancels.
 
 | Action | What happens |
