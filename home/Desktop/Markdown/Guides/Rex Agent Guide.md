@@ -21,7 +21,9 @@ The inbox reads Rex activity when opened. It recognizes agents by program name i
 
 ## New workstream
 
-For a separate checkout, focus a terminal in a Git repository, press **⇧ ⌘ N**, then type a name or press **Return** for an automatic one. **Esc** cancels. With an automatic name like `tidal-creek`, the session and checkout share that name and the branch is `rex/tidal-creek`. Rex opens a shell on a new `rex/` branch from the current commit. Uncommitted edits stay in the original checkout.
+Press **⇧ ⌘ N** to start in the focused terminal’s directory. Browse folders or choose **Enter Directory Path…** to paste a path. **Use** appears only inside a Git checkout with a commit. Press **Return** to use it, then type a session name or press **Return** again for an automatic one. **Esc** goes back from path entry or cancels the picker.
+
+With an automatic name like `tidal-creek`, the session and checkout share that name and the branch is `rex/tidal-creek`. Rex opens a shell on a new `rex/` branch from the current commit. Uncommitted edits stay in the original checkout.
 
 Closing the session keeps the checkout under `~/.local/share/rex-worktrees/`. Run `git worktree list` to find it. After saving your work, remove a clean checkout from another worktree with `git worktree remove "<path>"`.
 
