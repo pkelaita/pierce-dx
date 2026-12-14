@@ -10,7 +10,6 @@ Pierce's dev experience — shell, scripts, terminal, editors, keyboard, AI tool
 ├── cursor-extensions.txt   # Cursor extension ids, one per line
 ├── rectangle-pro-shortcuts.conf
 │                           # readable Rectangle Pro action → shortcut mappings
-├── rex-custom-themes.json  # Rex custom themes (Pierce-Special-1), written into Rex's prefs
 ├── scripts/
 │   └── apply-rectangle-pro-shortcuts.sh
 │                           # applies Rectangle Pro shortcuts without full setup
@@ -45,7 +44,7 @@ One key does both auth and commit signing. The applied `~/.ssh/config` routes gi
 
 `setup.sh` installs no GUI apps. Install these yourself:
 
-- **Rex** — download from [superlogical.com/rex](https://www.superlogical.com/rex) (updates itself); install it before running setup, or re-run setup after. Setup applies `home/.config/rex/init.lua` (keybindings), keyboard shortcuts, the Pierce-Special-1 theme and look-and-feel prefs, and runs `rex skill setup` so agents get Rex's skill and SessionStart hook
+- **Rex** — [install Rex](https://www.superlogical.com/rex) before running setup. Setup copies the [Lua config](home/.config/rex/) and [Rex agent guide](home/Desktop/Markdown/Guides/Rex%20Agent%20Guide.md), applies appearance and activity preferences, and installs Rex’s skill and hooks. Press **⌘ ⇧ P** and type **agent** to open the launcher or inbox. Use the launcher only in trusted projects. It gives Codex full access and starts Claude Code with `bypassPermissions`.
 - **T3 Code** — install the stable or nightly DMG; daily-up updates whichever channel is installed. Settings and keybindings sync from `home/.t3/userdata/` via `client-settings.json`, `desktop-settings.json`, `settings.json`, and `keybindings.json`. Credentials and session data stay machine-local.
 - **Ghostty**, **Cursor**, **Sublime Text** — configs for all three are applied by setup
 - **Rectangle Pro** — shortcuts live in `rectangle-pro-shortcuts.conf`; run `./scripts/apply-rectangle-pro-shortcuts.sh` after editing (it restarts Rectangle Pro if needed)
