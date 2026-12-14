@@ -229,28 +229,27 @@ echo "== [12/14] Rex preferences + agent skill"
 # Rex is a manual install (README.md); skip until it's there
 REX_CLI="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 if [ -x "$REX_CLI" ]; then
-    # look-and-feel only: the rest of the domain is machine state (windows, sessions, server)
-    defaults write com.superlogical.rex Workspace.customThemes -data "$(xxd -p "$REPO_DIR/rex-custom-themes.json" | tr -d '\n')" || note_fail "Rex custom themes"
+    # Only sync appearance and activity preferences. Windows, sessions and hosts stay local.
     while read -r key type value; do
         defaults write com.superlogical.rex "$key" "$type" "$value" || note_fail "Rex pref: $key"
     done <<'EOF'
-Workspace.appearance -string dark
-Workspace.interfaceStyle -string useTheme
-Workspace.darkThemeID -string custom-1CD0B435-9F7F-4D1C-9EE1-4A3E4CA9CBF9
-Workspace.lightThemeID -string merino-light
-Workspace.terminalFontPointSize -float 11
-Workspace.animationStyle -string snappy
-Workspace.inactivePaneFadeMode -string both
-Workspace.usesStandardInactiveWindowPaneStyles -bool true
+Workspace.appearance -string system
+Workspace.interfaceStyle -string blendTheme
+Workspace.darkThemeID -string petrol-lagoon
+Workspace.lightThemeID -string porcelain-morning
+Workspace.appIcon -string vibe
+Workspace.terminalFontPointSize -float 13.5
 Workspace.tabStyle -string vertical
-Workspace.tabIconCount -int 3
 Workspace.tabIconTintMode -string off
 Workspace.sidebarPosition -string left
-Workspace.preservesWindowWidthOnSidebarToggle -bool true
+Workspace.sidebarShowsActivity -bool false
 Workspace.activityGrouping -string priority
 EOF
+    # Rex stores the per-state overrides as JSON data. Done gets a silent Dock badge.
+    activity='{"done":{"playsSound":false,"showsNotification":false,"badgesDockIcon":true,"isEnabled":true,"showsInTabs":true,"sound":"success"}}'
+    defaults write com.superlogical.rex Workspace.programActivityStatusPreferences -data "$(printf '%s' "$activity" | xxd -p | tr -d '\n')" || note_fail "Rex activity notifications"
     # Rex's own agent skill + SessionStart hooks (Claude Code, Codex, ...)
-    "$REX_CLI" skill setup < /dev/null || note_fail "rex skill setup"
+    "$REX_CLI" skill setup --session-naming=false < /dev/null || note_fail "rex skill setup"
 else
     echo "Rex not installed — skipping (see README.md, Manual installs)"
 fi
