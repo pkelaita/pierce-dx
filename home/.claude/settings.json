@@ -16,17 +16,6 @@
       }
     ]
   },
-  "enabledPlugins": {
-    "academic-research-skills@academic-research-skills": true
-  },
-  "extraKnownMarketplaces": {
-    "academic-research-skills": {
-      "source": {
-        "source": "github",
-        "repo": "Imbad0202/academic-research-skills"
-      }
-    }
-  },
   "effortLevel": "high",
   "modelSettings": {
     "claude-opus-5-5": {
