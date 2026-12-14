@@ -29,3 +29,41 @@ Single source of truth for Pierce's dev experience, checked out at `~/pierce-dx`
 - Nothing from `~/projects` or work artifacts. Zero openlattice traces.
 - No GUI app installs.
 - Rejected — do not re-propose: gcloud, postgres, worktrunk, zed, Raycast settings, general macOS defaults, GUI casks. Dropped — do not re-propose: Zen, Maccy, Supacode, cmux, Macterm.
+
+## Guidelines & Conventions
+
+These guidelines mostly contain my personal preferences. Outside of what's outlined in this document, defer to generally accepted best practices.
+
+### General Guidelines
+
+- The code should be extremely modular, well-organized, and easy to reason about.
+- Your choices of libraries, design patterns, etc. should bias towards being as modern and canonical as possible given the context of the project - e.g., the use of the void0 ecosystem for Typescript tooling, Astral ecosystem for Python tooling, etc. Prioritize modern over canonical when they conflict, but optimize for both. Don't spend too much time thinking about this; trust your best judgement.
+- Do NOT add any backwards-compatibility or legacy-handling code, unless specifically requested by the user. Your priority should be to write simple and clear code, rather than preserve a history of the iterations leading up to the current state.
+- Make changes via PR.
+
+### Commit & PR Guidance
+
+**Naming**
+
+- Commit messages and PR titles must use concise conventional commits with a capitalized subject, for example `feat: Add ladder report refresh`.
+- Branch names should be formatted as `<user-name>/<short-description-of-goal>`. Use the user's preferred name if they have given one. Otherwise, get `<user-name>` from `git config user.name` by taking the first name, lowercasing it, and converting spaces or punctuation to hyphens if needed. If that fails, use your agent name (`codex`, `claude`, etc.). The description should be kebab-case and at most 4 words. Do not include conventional commit prefixes in branch names.
+- Keep subjects short — name the problem or change, not the implementation. Prefer `fix: PostCSS parse errors` over `fix: Move ::highlight() CSS to runtime injection to fix PostCSS parse errors`. If someone needs details, that's what the PR body is for. Avoid commit bodies unless absolutely necessary (e.g., for required footers).
+- OpenAI/Codex models often overprescribe the `fix:` prefix – make sure to only use this if it is truly a fix (i.e. something was broken). Often what you are tempted to call a fix is actually a feat.
+- Outside of the rules I've outlined above, please follow the official [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) specification.
+
+**Descriptions**
+
+- If you are asked to update a PR description, update it to be as if it were written in the PR's current state, rather than documenting the chain of changes leading to it.
+- If asked to include screenshots in a PR, put them in `docs/screenshots/<PR number>/` (open the PR first to get its number, then commit the screenshots to it). You should make sure the PR description is formatted such that the screenshots will render directly in it (do not check in the browser). Screenshots should be high-res enough such that it's readable but not so high-res such that the filesizes are overly big. Something on the order of 1200x800px is a good neighborhood.
+  - The repo is private, so embed screenshots with `/raw/` URLs pinned to a commit: `![Setup](https://github.com/truthsystems/atlas/raw/<commit SHA>/docs/screenshots/<PR number>/setup.png)`. Relative paths don't resolve in PR descriptions, and `/blob/...?raw=true` links render broken because GitHub strips the query string.
+
+**Reviews**
+
+- If the user doesn't ask you to do a review on the PR, don't do a review; open the PR and mark it as "ready for review" rather than as a draft.
+- If the user does ask you to do a review, do the following:
+  - Open the PR as a draft.
+  - Launch a PR review agent that will do a code reivew on the PR.
+  - Once that agent completes, go through its comments and address the ones you think are worth addressing.
+  - Once ready, mark the PR as "ready for review."
+
+- Important guidance on this: all of this review process (from the review agent and from you) should happen on Github in Github comments such that others can see all of it.
