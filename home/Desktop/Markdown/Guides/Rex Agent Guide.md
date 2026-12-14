@@ -1,47 +1,28 @@
 # Rex agent guide
 
-**⌘ G** opens this guide on the right of the current tab. Press **⌘ G** again to close it.
+A session represents one workstream. Keep related shells, servers and agents in tabs or panes there. Start your preferred agent from the shell as usual.
 
-Focus a terminal in your project. Press **⌘ ⇧ P**, type **agent**, then choose an action. **Esc** cancels.
-
-| Action | What happens |
+| Shortcut | Action |
 | --- | --- |
-| New Agent… | Start a conversation in a new tab. |
-| Split with Agent… | Open an agent on the right, sharing your files. |
-| Delegate Agent Task… | Enter a task and keep working. A background tab takes its name from the task. Codex delegates use GPT‑6.3 Astra. |
-| New Agent in Worktree… | Name an isolated Git checkout and open an agent there. |
-| Resume Agent… | Choose an agent, then a worktree if prompted. Pick a saved chat in the agent’s own history. |
-| Agent Inbox… | See this session’s reported activity, blocked first. Press Return to jump to a pane. |
-
-The picker offers Codex and Claude Code. Pi appears when its CLI is on your PATH. Ordinary tabs use the agent’s own title when available. Worktree tabs use the name you enter. Keep secrets out of task titles and prompts passed through the launcher.
-
-## Full access
-
-The launcher gives Codex full access and trusts the selected directory and Git project for that launch. Claude Code starts in `bypassPermissions` mode and may still ask about first-time setup or folder trust. Manually typed shell commands keep their usual defaults.
-
-Use the launcher only in projects you trust. Project settings can run code. Agents can access files outside a worktree and use the network. A worktree separates edits, not permissions.
-
-## Choose where to work
-
-- **Current directory** shares local edits. Use it to review a change in progress.
-- **New worktree** starts from the current commit without uncommitted edits. Use it when two agents might edit the same files. Enter a short name like `login tests`.
-- Closing a tab keeps the worktree. From the original repo, use **Resume Agent…** to return. Run `git worktree list` to see paths and branches. After saving and integrating your work, remove a clean checkout with `git worktree remove "<path>"`. The branch stays.
-
-## Move around
-
-| Keys | Action |
-| --- | --- |
-| ⌘ ⇧ P | Command palette |
-| ⌘ E | Rename current session |
-| ⌘ . | Activity / all tabs |
+| ⌘ I | Agent Inbox across sessions |
+| ⇧ ⌘ N | New Session in Worktree |
+| ⌃ ⌘ N | New Window |
+| ⌘ G | Toggle this guide on the right |
+| ⌘ E | Rename session |
 | ⌥ ⌘ ↑ / ↓ | Previous / next tab |
+| ⌘ + / − | Adjust font size across tabs |
+| ⇧ ⌘ P | Command palette |
 
-**Show Activity by Priority** restores sidebar grouping. Blocked and error states notify you with sound and a Dock badge. Working is silent. Done adds a silent badge. **Unreported** means Rex has no current signal. Check the pane directly.
+## Agent Inbox
 
-Adjust alerts in **Rex → Settings → Notifications → Program Activity**.
+Press **⌘ I** to see activity across sessions on this host. Blocked and error states come first. Select a row and press Return to jump to its pane. Esc cancels.
 
-## Customize
+The inbox reads Rex activity when opened. It recognizes agents by program name in [inbox.lua](../../../.config/rex/inbox.lua). Other tools can still appear in Rex’s native Activity view. **Unreported** means a recognized agent has no status signal. For a machine-readable snapshot, run `rex do agent_inbox list=true --json` in a Rex terminal.
 
-[agents.lua](../../../.config/rex/agents.lua) handles actions and the inbox. [worktrees.lua](../../../.config/rex/worktrees.lua) creates branches under `rex/` and checkouts in `~/.local/share/rex-worktrees/`. [init.lua](../../../.config/rex/init.lua) loads the launcher and sets tab shortcuts.
+## New workstream
 
-After editing, run `rex config check && rex config reload`.
+For a separate checkout, focus a terminal in a Git repository, press **⇧ ⌘ N**, then type a name or press **Return** for an automatic one. **Esc** cancels. With an automatic name like `tidal-creek`, the session and checkout share that name and the branch is `rex/tidal-creek`. Rex opens a shell on a new `rex/` branch from the current commit. Uncommitted edits stay in the original checkout.
+
+Closing the session keeps the checkout under `~/.local/share/rex-worktrees/`. Run `git worktree list` to find it. After saving your work, remove a clean checkout from another worktree with `git worktree remove "<path>"`.
+
+For a new workstream without a separate checkout, use **New Session** in the command palette.

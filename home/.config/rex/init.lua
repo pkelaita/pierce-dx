@@ -8,7 +8,13 @@ rex.bind("cmd+=", fontSize, { increase = 2 })
 rex.bind("shift+cmd+=", fontSize, { increase = 2 })
 rex.bind("cmd+-", fontSize, { decrease = 2 })
 
-dofile(os.getenv("HOME") .. "/.config/rex/agents.lua")
+local config = os.getenv("HOME") .. "/.config/rex/"
+dofile(config .. "inbox.lua")
+dofile(config .. "worktrees.lua")
+rex.bind("cmd+i", "agent_inbox")
+rex.unbind("shift+cmd+n", "client.window.new")
+rex.bind("shift+cmd+n", "new_session_in_worktree")
+rex.bind("ctrl+cmd+n", "client.window.new")
 
 local guideLabel = "Rex Agent Guide"
 local viewer = os.getenv("HOME") .. "/.local/bin/plannotator-tui"
