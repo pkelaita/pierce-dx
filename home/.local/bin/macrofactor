@@ -1,0 +1,189 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["mcp==1.30.0"]
+# ///
+"""Local MacroFactor CLI and stdio MCP server for macOS."""
+
+import argparse
+import hashlib
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Annotated
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+SHORTCUTS = "/usr/bin/shortcuts"
+LOG = "DX MacroFactor Log"
+TODAY = "DX MacroFactor Today"
+STATE = Path.home() / "Library/Application Support/pierce-dx/macrofactor"
+server = FastMCP("macrofactor")
+Amount = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+class Meal(BaseModel):
+    """Totals for the entire portion eaten. Calories in kcal, other amounts in grams."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+    name: str = Field(min_length=1)
+    calories: Amount
+    protein: Amount | None = None
+    carbs: Amount | None = None
+    fat: Amount | None = None
+    grams: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+    notes: str | None = None
+
+    def food(self) -> dict:
+        nutrients = self.model_dump(
+            include={"protein", "carbs", "fat"}, exclude_none=True
+        )
+        return {
+            "source": "pierce-dx-macrofactor",
+            "icon": "foodDefault",
+            "name": self.name,
+            "nutrients": {"energy": self.calories, **nutrients},
+            "serving": {"amount": self.grams, "unit": "grams"} if self.grams else "one",
+            **({"notes": self.notes} if self.notes else {}),
+        }
+
+
+def check_shortcuts(*names: str) -> None:
+    installed = subprocess.check_output(
+        [SHORTCUTS, "list"], text=True, timeout=10
+    ).splitlines()
+    for name in names:
+        if installed.count(name) != 1:
+            raise RuntimeError(
+                f"Expected exactly one '{name}' in Shortcuts. See ~/.agents/skills/macrofactor/README.md"
+            )
+
+
+def reserve(meal: Meal, repeat: bool) -> None:
+    # Commit before dispatch so a lost reply or simultaneous client can't replay the meal.
+    key = json.dumps([meal.name.casefold(), meal.calories])
+    digest = hashlib.sha256(key.encode()).hexdigest()
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with sqlite3.connect(STATE / "recent.sqlite") as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS recent (digest TEXT PRIMARY KEY, sent REAL)"
+        )
+        now = time.time()
+        db.execute("DELETE FROM recent WHERE sent < ?", (now - 600,))
+        if (
+            not repeat
+            and db.execute("SELECT 1 FROM recent WHERE digest=?", (digest,)).fetchone()
+        ):
+            raise RuntimeError(
+                "Recent matching attempt. Check MacroFactor before repeating."
+            )
+        db.execute("INSERT OR REPLACE INTO recent VALUES (?, ?)", (digest, now))
+
+
+def run_shortcut(name: str, meal: Meal | None = None, repeat: bool = False) -> dict:
+    check_shortcuts(name)
+    with tempfile.TemporaryDirectory() as folder:
+        output = Path(folder) / "summary.txt"
+        cmd = [
+            SHORTCUTS,
+            "run",
+            name,
+            "-o",
+            str(output),
+            "--output-type",
+            "public.plain-text",
+        ]
+        if meal:
+            source = Path(folder) / "food.txt"
+            source.write_text(json.dumps(meal.food(), ensure_ascii=False))
+            cmd.extend(["-i", str(source)])
+            reserve(meal, repeat)
+        try:
+            subprocess.run(cmd, check=True, timeout=45, stdout=subprocess.DEVNULL)
+            summary = json.loads(output.read_text())
+            if not isinstance(summary, dict) or not all(
+                isinstance(summary.get(k), dict) for k in ("consumed", "remaining")
+            ):
+                raise ValueError("Expected a MacroFactor Today Summary")
+            return summary
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            if meal:
+                raise RuntimeError(
+                    "Write uncertain. Check MacroFactor before retrying."
+                ) from exc
+            raise RuntimeError(
+                f"Could not read today's summary. Check MacroFactor sign-in and {name}."
+            ) from exc
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def get_today() -> dict:
+    """Return today's MacroFactor consumption and remaining goals."""
+    return run_shortcut(TODAY)
+
+
+@server.tool(
+    annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=False, idempotentHint=False
+    )
+)
+def log_food(meal: Meal, repeat: bool = False) -> dict:
+    """Write one food or meal now, only when requested. Returns today's totals.
+    Use repeat only for a confirmed new serving or a verified missing entry within 10 minutes.
+    """
+    return run_shortcut(LOG, meal, repeat)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for name in ("mcp", "doctor", "today", "preview", "log"):
+        command = commands.add_parser(name)
+        if name in ("log", "preview"):
+            command.add_argument(
+                "meal", nargs="?", help="Meal JSON (defaults to stdin)"
+            )
+        if name == "log":
+            command.add_argument(
+                "--repeat", action="store_true", help="Allow a verified repeat serving"
+            )
+    args = parser.parse_args()
+    if args.action == "mcp":
+        server.run()
+        return
+    if args.action == "doctor":
+        check_shortcuts(LOG, TODAY)
+        print(
+            "Both shortcuts found. Run 'macrofactor today' to test access without logging."
+        )
+        return
+    if args.action == "today":
+        result = get_today()
+    else:
+        meal = Meal.model_validate_json(
+            args.meal if args.meal is not None else sys.stdin.read()
+        )
+        result = (
+            meal.food() if args.action == "preview" else log_food(meal, args.repeat)
+        )
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (
+        OSError,
+        RuntimeError,
+        ValidationError,
+        subprocess.SubprocessError,
+        sqlite3.Error,
+    ) as error:
+        sys.exit(str(error))
