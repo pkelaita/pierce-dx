@@ -11,6 +11,7 @@ Pierce's dev experience — shell, scripts, terminal, editors, keyboard, AI tool
 ├── rectangle-pro-shortcuts.conf
 │                           # readable Rectangle Pro action → shortcut mappings
 ├── scripts/
+│   ├── setup-macrofactor.py  # finish MacroFactor setup after sign-in
 │   └── apply-rectangle-pro-shortcuts.sh
 │                           # applies Rectangle Pro shortcuts without full setup
 ├── skills/                 # first-party agent skills, installed by setup.sh
@@ -49,10 +50,11 @@ One key does both auth and commit signing. The applied `~/.ssh/config` routes gi
 - **Ghostty**, **Cursor**, **Sublime Text** — configs for all three are applied by setup
 - **Rectangle Pro** — shortcuts live in `rectangle-pro-shortcuts.conf`; run `./scripts/apply-rectangle-pro-shortcuts.sh` after editing (it restarts Rectangle Pro if needed)
 - **Ardia** — `brew install ardia-browser/tap/ardia` (or the DMG from [ardia-browser/ardia](https://github.com/ardia-browser/ardia)); settings, including omnibox providers like `pr <number>` and `g <search>`, are applied via `home/.config/ardia/config.json`
+- **[MacroFactor Nutrition](https://apps.apple.com/us/app/id1553503471)** — install on the Mac and sign in. After DX bootstrap, ask an agent **“$mf setup”** or run `~/pierce-dx/scripts/setup-macrofactor.py`. Approve any missing Shortcuts and first-run prompts. [Setup and troubleshooting](skills/mf/README.md)
 - **1Password**
 - **Raycast** — settings don't sync (encrypted); export/import manually
 
-Sign-ins, all manual: `gh auth login` (done at bootstrap), `claude`, `codex`, cursor-agent (`agent`), `aws sso login`, 1Password.
+Sign-ins, all manual: `gh auth login` (done at bootstrap), `claude`, `codex`, cursor-agent (`agent`), `aws sso login`, 1Password, MacroFactor.
 
 ## Sync usage
 

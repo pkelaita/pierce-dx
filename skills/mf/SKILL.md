@@ -1,7 +1,9 @@
 ---
 name: mf
-description: Estimate meals, log food in MacroFactor, or check today's calories and macros.
+description: Set up MacroFactor on a Mac, estimate meals, log food in MacroFactor, or check today's calories and macros.
 ---
+
+For `$mf setup`, warn that Shortcuts may open, then run `~/pierce-dx/scripts/setup-macrofactor.py` on the Mac.
 
 Chat naturally. Use labels, official restaurant nutrition, or reasonable estimates. Ask about details that materially change the answer and flag meaningful uncertainty. A meal description alone isn't a request to write. An explicit “log it” is enough, including in the first message.
 
