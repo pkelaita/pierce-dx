@@ -192,7 +192,9 @@ elif [ "$(jq -r '.theme // empty' "$CLAUDE_JSON")" != "auto" ]; then
     jq '.theme = "auto"' "$CLAUDE_JSON" > "$CLAUDE_JSON.tmp" && mv "$CLAUDE_JSON.tmp" "$CLAUDE_JSON" \
         || { rm -f "$CLAUDE_JSON.tmp"; note_fail "Claude Code theme"; }
 fi
+MF_NEXT='Install MacroFactor on this Mac and sign in, then ask an agent for $mf setup.'
 if [ -d /Applications/MacroFactor.app ] || [ -d "$HOME/Applications/MacroFactor.app" ]; then
+    MF_NEXT='On a new Mac, ask an agent for $mf setup to finish Shortcuts and check access.'
     "$REPO_DIR/scripts/register-macrofactor.sh" || note_fail "MacroFactor MCP"
 fi
 # Apply machine-local MCP catalog across agy, claude, codex, cursor when present
@@ -272,4 +274,5 @@ echo "config files identical (untouched): $IDENTICAL"
 [ -n "$FAILURES" ] && echo "FAILED:$FAILURES"
 [ "$SSH_OK" -eq 0 ] && echo "reminder: set up your GitHub SSH key — README.md (SSH key setup)"
 echo "manual steps (GUI apps, sign-ins): README.md (Manual installs)"
+echo "$MF_NEXT"
 exit 0

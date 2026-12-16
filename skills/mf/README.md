@@ -2,20 +2,21 @@
 
 The local CLI and MCP server share the Mac app's session. Sign into [MacroFactor Nutrition](https://apps.apple.com/us/app/id1553503471) once and again if it expires. No password, token, iPhone or hosted service is needed by the bridge. The active account in the app receives each entry.
 
-DX setup links the skill and installs the CLI. When the app is present it also registers the local server for Codex and Claude Code. If installed later, run `~/pierce-dx/scripts/register-macrofactor.sh` and start a fresh agent session.
+## Agent setup on a new Mac
 
-## One-time Shortcut setup
+Run DX bootstrap first. It links the skill, installs the CLI and registers MCP for installed Codex and Claude Code clients if the app is already present. The app can also be installed afterward.
 
-Check `~/.local/bin/macrofactor doctor` first. If the shortcuts haven't synced from another Mac, build locally signed files in a temporary directory.
+For `$mf setup`, tell the user Shortcuts may open and run the following on the Mac. Allow a few minutes for first-run prompts.
 
 ```sh
-cd "$(mktemp -d)"
-python3 ~/.agents/skills/mf/shortcuts.py
-open 'DX MacroFactor Today.shortcut'
-open 'DX MacroFactor Log.shortcut'
+~/pierce-dx/scripts/setup-macrofactor.py
 ```
 
-Review and add each missing shortcut. Check these settings in Shortcuts, or create the actions by hand if the app's identifiers change.
+The user handles App Store installation and sign-in. If either is pending, resume with the same command afterward. The helper registers missing MCP entries, reuses synced shortcuts, then signs and opens only missing ones for approval, one at a time. It checks the daily summary without printing nutrition data or writing a test meal. Start a fresh agent session to pick up new MCP entries. No need to rerun all of DX.
+
+## Troubleshooting
+
+`~/.local/bin/macrofactor doctor` checks names only. If a read fails, verify these settings in Shortcuts. Existing shortcuts are left untouched on reruns.
 
 - **DX MacroFactor Today** runs MacroFactor → Macros Remaining with Show When Run off.
 - **DX MacroFactor Log** runs MacroFactor → Log by JSON with Shortcut Input (Files and Text) as the JSON, confirmation off and the date left at its default.
