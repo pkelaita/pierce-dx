@@ -22,10 +22,19 @@ assert not stat.S_ISFIFO(os.fstat(0).st_mode)
 if sys.argv[1] == 'list':
     print('DX MacroFactor Log\\nDX MacroFactor Today')
     sys.exit()
+consumed = {"energy": 500}
 if sys.argv[2] == 'DX MacroFactor Log':
     food = json.loads(Path(sys.argv[sys.argv.index('-i')+1]).read_text())
     with open('calls','a') as f:
         print(json.dumps(food), file=f)
+    serving = food['serving']
+    multiplier = 1 if serving == 'one' else serving['amount']
+    if food['name'] == 'Scale error':
+        multiplier = 160
+    for nutrient, value in food['nutrients'].items():
+        consumed[nutrient] = consumed.get(nutrient, 0) + multiplier * value
+    if food['name'] == 'Concurrent edit':
+        consumed['protein'] += 5
     if food['name'] == 'Lost reply':
         print("OSStatus error -1712. Private details", file=sys.stderr)
         sys.exit(1)
@@ -34,7 +43,7 @@ else:
     if Path('unresponsive').exists():
         print("OSStatus error -1712. Private details", file=sys.stderr)
         sys.exit(1)
-Path(sys.argv[sys.argv.index('-o')+1]).write_text('{"consumed":{"energy":500},"remaining":{}}')
+Path(sys.argv[sys.argv.index('-o')+1]).write_text(json.dumps({"consumed":consumed,"remaining":{}}))
 """
 
 
@@ -93,7 +102,7 @@ module['server'].run()
             json.loads, (folder / "calls").read_text().splitlines()
         )
         assert crackers["nutrients"] == {"energy": 500} and crackers["serving"] == "one"
-        assert bowl["serving"] == {"amount": 300, "unit": "grams"}
+        assert bowl["serving"] == {"amount": 1, "label": "portion", "weight": 300}
         assert bowl["nutrients"] == {
             "energy": 420,
             "protein": 24,
@@ -101,6 +110,25 @@ module['server'].run()
             "carbs": 54,
         }
         assert lost["name"] == "Lost reply"
+
+        portion = {"calories": 700, "protein": 10, "carbs": 120, "fat": 15}
+        for grams in [None, 1, 160, 175.5]:
+            result = await log(name=f"Saltines {grams}", grams=grams, **portion)
+            assert not result.isError, result.content
+            assert json.loads(result.content[0].text)["consumed"] == {
+                "energy": 1200,
+                "protein": 10,
+                "carbs": 120,
+                "fat": 15,
+            }
+        scaled = await log(name="Scale error", grams=160, **portion)
+        assert scaled.isError and "observed +112000" in scaled.content[0].text
+        assert "Do not retry" in scaled.content[0].text
+        duplicate = await log(name="Scale error", grams=160, **portion)
+        assert duplicate.isError and "Recent matching" in duplicate.content[0].text
+        changed = await log(name="Concurrent edit", **portion)
+        assert changed.isError and "protein expected" in changed.content[0].text
+        assert len((folder / "calls").read_text().splitlines()) == 9
 
 
 if __name__ == "__main__":

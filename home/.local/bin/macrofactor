@@ -8,6 +8,7 @@
 import argparse
 import hashlib
 import json
+import math
 import sqlite3
 import subprocess
 import sys
@@ -40,16 +41,21 @@ class Meal(BaseModel):
     grams: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     notes: str | None = None
 
+    def nutrients(self) -> dict[str, float]:
+        macros = self.model_dump(include={"protein", "carbs", "fat"}, exclude_none=True)
+        return {"energy": self.calories, **macros}
+
     def food(self) -> dict:
-        nutrients = self.model_dump(
-            include={"protein", "carbs", "fat"}, exclude_none=True
-        )
+        # Log by JSON multiplies nutrients by amount. Weight describes one
+        # whole portion and must never become the number of portions.
         return {
             "source": "pierce-dx-macrofactor",
             "icon": "foodDefault",
             "name": self.name,
-            "nutrients": {"energy": self.calories, **nutrients},
-            "serving": {"amount": self.grams, "unit": "grams"} if self.grams else "one",
+            "nutrients": self.nutrients(),
+            "serving": {"amount": 1, "label": "portion", "weight": self.grams}
+            if self.grams is not None
+            else "one",
             **({"notes": self.notes} if self.notes else {}),
         }
 
@@ -82,7 +88,7 @@ def reserve(meal: Meal, repeat: bool) -> None:
             and db.execute("SELECT 1 FROM recent WHERE digest=?", (digest,)).fetchone()
         ):
             raise RuntimeError(
-                "Recent matching attempt. Check MacroFactor before repeating."
+                "Recent matching attempt. Do not retry based on daily totals alone. Check individual food log entries first."
             )
         db.execute("INSERT OR REPLACE INTO recent VALUES (?, ?)", (digest, now))
 
@@ -143,6 +149,28 @@ def run_shortcut(name: str, meal: Meal | None = None, repeat: bool = False) -> d
             raise RuntimeError(detail) from exc
 
 
+def verify_change(meal: Meal, before: dict, after: dict) -> None:
+    # Daily summaries can round each endpoint independently. Other edits or
+    # a day rollover can also change the totals, so never replay a mismatch.
+    differences = []
+    for key, expected in meal.nutrients().items():
+        start = before["consumed"].get(key, 0)
+        end = after["consumed"].get(key, 0)
+        if not all(type(value) in (int, float) for value in (start, end)):
+            differences.append(f"{key} unavailable")
+            continue
+        delta = end - start
+        if not math.isclose(delta, expected, abs_tol=1) or (
+            expected >= 1 and delta <= 0
+        ):
+            differences.append(f"{key} expected +{expected:g}, observed {delta:+g}")
+    if differences:
+        raise RuntimeError(
+            "Write sent but daily totals did not match. Do not retry. Inspect the food log. "
+            + ", ".join(differences)
+        )
+
+
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def get_today() -> dict:
     """Return today's MacroFactor consumption and remaining goals."""
@@ -156,14 +184,16 @@ def get_today() -> dict:
 )
 def log_food(meal: Meal, repeat: bool = False) -> dict:
     """Write one food or meal now, only when requested. Returns today's totals.
-    Use repeat only for a confirmed new serving or a verified missing entry within 10 minutes.
+    Use repeat only for another requested serving or after verifying the individual entry is missing. Daily totals alone cannot confirm absence.
     """
     # Exercise the same app connection before reserving or sending a write.
     try:
-        get_today()
+        before = get_today()
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"No write attempted. {exc}") from exc
-    return run_shortcut(LOG, meal, repeat)
+    after = run_shortcut(LOG, meal, repeat)
+    verify_change(meal, before, after)
+    return after
 
 
 def main() -> None:

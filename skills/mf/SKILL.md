@@ -9,4 +9,4 @@ Chat naturally. Use labels, official restaurant nutrition, or reasonable estimat
 
 On this Mac, use the `macrofactor` MCP tools `get_today` and `log_food(meal)`. Send one entry for the portion eaten, with totals in kcal and grams. Preserve explicit calorie targets. The app logs at the current time.
 
-CLI fallback: `~/.local/bin/macrofactor today` or `~/.local/bin/macrofactor log '{"name":"Crackers","calories":500}'`. Optional fields are `protein`, `carbs`, `fat`, `grams` and `notes`. After an uncertain write, check the log before retrying. See [setup](README.md) for connection issues.
+CLI fallback: `~/.local/bin/macrofactor today` or `~/.local/bin/macrofactor log '{"name":"Crackers","calories":500}'`. Optional fields are `protein`, `carbs`, `fat`, `grams` and `notes`. After a duplicate warning or uncertain write, never retry based on aggregate totals alone. Check the individual entry. See [setup](README.md) for connection issues.
