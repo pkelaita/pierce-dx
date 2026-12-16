@@ -192,6 +192,9 @@ elif [ "$(jq -r '.theme // empty' "$CLAUDE_JSON")" != "auto" ]; then
     jq '.theme = "auto"' "$CLAUDE_JSON" > "$CLAUDE_JSON.tmp" && mv "$CLAUDE_JSON.tmp" "$CLAUDE_JSON" \
         || { rm -f "$CLAUDE_JSON.tmp"; note_fail "Claude Code theme"; }
 fi
+if [ -d /Applications/MacroFactor.app ] || [ -d "$HOME/Applications/MacroFactor.app" ]; then
+    "$REPO_DIR/scripts/register-macrofactor.sh" || note_fail "MacroFactor MCP"
+fi
 # Apply machine-local MCP catalog across agy, claude, codex, cursor when present
 if [ -x "$HOME/.local/bin/sync-mcps" ] && [ -f "$HOME/.config/sync-mcps/servers.json" ]; then
     "$HOME/.local/bin/sync-mcps" --local-only || note_fail "sync-mcps"
