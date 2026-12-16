@@ -1,5 +1,5 @@
 ---
-name: macrofactor
+name: mf
 description: Estimate meals, log food in MacroFactor, or check today's calories and macros.
 ---
 

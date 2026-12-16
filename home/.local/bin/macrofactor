@@ -61,7 +61,7 @@ def check_shortcuts(*names: str) -> None:
     for name in names:
         if installed.count(name) != 1:
             raise RuntimeError(
-                f"Expected exactly one '{name}' in Shortcuts. See ~/.agents/skills/macrofactor/README.md"
+                f"Expected exactly one '{name}' in Shortcuts. See ~/.agents/skills/mf/README.md"
             )
 
 

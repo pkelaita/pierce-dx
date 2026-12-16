@@ -10,7 +10,7 @@ Check `~/.local/bin/macrofactor doctor` first. If the shortcuts haven't synced f
 
 ```sh
 cd "$(mktemp -d)"
-python3 ~/.agents/skills/macrofactor/shortcuts.py
+python3 ~/.agents/skills/mf/shortcuts.py
 open 'DX MacroFactor Today.shortcut'
 open 'DX MacroFactor Log.shortcut'
 ```
