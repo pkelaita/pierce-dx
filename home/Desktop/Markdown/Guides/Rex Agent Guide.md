@@ -9,6 +9,7 @@ A session represents one workstream. Keep related shells, servers and agents in 
 | ⌃ ⌘ N | New Window |
 | ⌘ G | Toggle this guide on the right |
 | ⌘ E | Rename session |
+| ⇧ ⌘ E | Rename current tab |
 | ⌥ ⌘ ↑ / ↓ | Previous / next tab |
 | ⌘ + / − | Adjust font size across tabs |
 | ⇧ ⌘ P | Command palette |
