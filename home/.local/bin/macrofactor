@@ -56,7 +56,7 @@ class Meal(BaseModel):
 
 def check_shortcuts(*names: str) -> None:
     installed = subprocess.check_output(
-        [SHORTCUTS, "list"], text=True, timeout=10
+        [SHORTCUTS, "list"], stdin=subprocess.DEVNULL, text=True, timeout=10
     ).splitlines()
     for name in names:
         if installed.count(name) != 1:
@@ -106,7 +106,16 @@ def run_shortcut(name: str, meal: Meal | None = None, repeat: bool = False) -> d
             cmd.extend(["-i", str(source)])
             reserve(meal, repeat)
         try:
-            subprocess.run(cmd, check=True, timeout=45, stdout=subprocess.DEVNULL)
+            # shortcuts run consumes piped stdin until EOF. MCP owns that pipe
+            # for the entire session, and meal input already travels via -i.
+            subprocess.run(
+                cmd,
+                check=True,
+                timeout=45,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
             summary = json.loads(output.read_text())
             if not isinstance(summary, dict) or not all(
                 isinstance(summary.get(k), dict) for k in ("consumed", "remaining")
@@ -114,13 +123,24 @@ def run_shortcut(name: str, meal: Meal | None = None, repeat: bool = False) -> d
                 raise ValueError("Expected a MacroFactor Today Summary")
             return summary
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            # Avoid echoing raw stderr or the food payload into agent logs.
+            if isinstance(exc, subprocess.CalledProcessError) and b"-1712" in (
+                exc.stderr or b""
+            ):
+                detail = (
+                    "MacroFactor did not respond to macOS (OSStatus -1712). "
+                    "Quit MacroFactor completely on the Mac, then run 'macrofactor today' "
+                    "to let Shortcuts launch it again."
+                )
+            elif isinstance(exc, subprocess.TimeoutExpired):
+                detail = f"{name} timed out. Check for a pending Shortcuts prompt."
+            elif isinstance(exc, subprocess.CalledProcessError):
+                detail = f"{name} failed (exit {exc.returncode}). Check Shortcuts permissions and MacroFactor sign-in."
+            else:
+                detail = f"{name} did not return a valid daily summary."
             if meal:
-                raise RuntimeError(
-                    "Write uncertain. Check MacroFactor before retrying."
-                ) from exc
-            raise RuntimeError(
-                f"Could not read today's summary. Check MacroFactor sign-in and {name}."
-            ) from exc
+                detail += " Write uncertain. Check the food log before retrying."
+            raise RuntimeError(detail) from exc
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -138,6 +158,11 @@ def log_food(meal: Meal, repeat: bool = False) -> dict:
     """Write one food or meal now, only when requested. Returns today's totals.
     Use repeat only for a confirmed new serving or a verified missing entry within 10 minutes.
     """
+    # Exercise the same app connection before reserving or sending a write.
+    try:
+        get_today()
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"No write attempted. {exc}") from exc
     return run_shortcut(LOG, meal, repeat)
 
 

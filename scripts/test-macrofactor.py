@@ -15,8 +15,10 @@ from mcp.client.stdio import stdio_client
 
 TOOL = Path(__file__).resolve().parents[1] / "home/.local/bin/macrofactor"
 FAKE = """#!/usr/bin/env python3
-import json, sys
+import json, os, stat, sys
 from pathlib import Path
+# A real shortcuts run waits indefinitely for EOF on the MCP transport.
+assert not stat.S_ISFIFO(os.fstat(0).st_mode)
 if sys.argv[1] == 'list':
     print('DX MacroFactor Log\\nDX MacroFactor Today')
     sys.exit()
@@ -25,9 +27,13 @@ if sys.argv[2] == 'DX MacroFactor Log':
     with open('calls','a') as f:
         print(json.dumps(food), file=f)
     if food['name'] == 'Lost reply':
+        print("OSStatus error -1712. Private details", file=sys.stderr)
         sys.exit(1)
 else:
     assert sys.argv[2] == 'DX MacroFactor Today'
+    if Path('unresponsive').exists():
+        print("OSStatus error -1712. Private details", file=sys.stderr)
+        sys.exit(1)
 Path(sys.argv[sys.argv.index('-o')+1]).write_text('{"consumed":{"energy":500},"remaining":{}}')
 """
 
@@ -60,6 +66,14 @@ module['server'].run()
             return await session.call_tool("log_food", {"meal": meal})
 
         assert (await log(name="Invalid", calories=-1)).isError
+        offline = folder / "unresponsive"
+        offline.touch()
+        blocked = await log(name="Crackers", calories=500)
+        assert blocked.isError
+        reason = blocked.content[0].text
+        assert "No write attempted" in reason and "-1712" in reason
+        assert "Private details" not in reason and not (folder / "calls").exists()
+        offline.unlink()
         assert not (await log(name="Crackers", calories=500)).isError
         assert (await log(name="crackers", calories=500)).isError
         assert not (
@@ -67,7 +81,12 @@ module['server'].run()
                 name="Bowl", calories=420, grams=300, protein=24, fat=12, carbs=54
             )
         ).isError
-        assert (await log(name="Lost reply", calories=80)).isError
+        failed = await log(name="Lost reply", calories=80)
+        assert failed.isError and "Write uncertain" in failed.content[0].text
+        assert (
+            "-1712" in failed.content[0].text
+            and "Private details" not in failed.content[0].text
+        )
         retry = await log(name="Lost reply", calories=80)
         assert retry.isError and "Recent matching attempt" in retry.content[0].text
         crackers, bowl, lost = map(
