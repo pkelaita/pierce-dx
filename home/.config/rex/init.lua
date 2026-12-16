@@ -1,6 +1,7 @@
 rex.bind("opt+cmd+up", "client.tab.previous")
 rex.bind("opt+cmd+down", "client.tab.next")
 rex.bind("cmd+e", "session.rename")
+rex.bind("shift+cmd+e", "client.tab.rename")
 
 -- Two half-point steps change the font by one point across all tabs.
 local fontSize = "client.setting.terminal.typography.size"
