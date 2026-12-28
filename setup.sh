@@ -21,7 +21,6 @@ INSTALLED=""
 OVERWRITTEN=""
 DECLINED=""
 FAILURES=""
-SSH_OK=1
 
 note_fail() {
     FAILURES="$FAILURES
@@ -31,16 +30,20 @@ note_fail() {
 echo "== [1/14] preflight"
 xcode-select -p >/dev/null 2>&1 || { echo "Xcode Command Line Tools missing — run: xcode-select --install" >&2; exit 1; }
 command -v brew >/dev/null 2>&1 || { echo "Homebrew missing — see README.md (Bootstrap)" >&2; exit 1; }
-if [ ! -f "$HOME/.ssh/id_ed25519" ] || \
-   ! ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1 | grep -q "successfully authenticated"; then
-    SSH_OK=0
-    echo "No working GitHub SSH key — see README.md (SSH key setup). Continuing; git clones may fail."
-fi
 
 echo "== [2/14] brew formulae"
 brew install bash fd gh git-lfs go-task pnpm uv awscli ripgrep htop tree docker || note_fail "brew formulae"
 
-echo "== [3/14] login shell (latest bash, not the system 3.2)"
+echo "== [3/14] GitHub HTTPS"
+gh config set git_protocol https --host github.com || exit 1
+if [ "$(gh auth status --active --hostname github.com --json hosts --jq '.hosts["github.com"][] | select(.state == "success") | .tokenSource')" != keyring ]; then
+    echo "Sign in to GitHub CLI with the system keyring first. See README.md (Bootstrap)." >&2
+    exit 1
+fi
+# Limit Git subprocesses during setup, including extension and skill installs.
+export GIT_ALLOW_PROTOCOL=https
+
+echo "== [4/14] login shell (latest bash, not the system 3.2)"
 BREW_BASH="$(brew --prefix)/bin/bash"
 if [ -x "$BREW_BASH" ]; then
     grep -qxF "$BREW_BASH" /etc/shells || echo "$BREW_BASH" | sudo tee -a /etc/shells >/dev/null || note_fail "/etc/shells: $BREW_BASH"
@@ -51,18 +54,18 @@ else
     note_fail "homebrew bash missing at $BREW_BASH"
 fi
 
-echo "== [4/14] brew casks (CLI tools)"
+echo "== [5/14] brew casks (CLI tools)"
 brew install --cask claude-code@latest codex 1password-cli || note_fail "brew casks"
 # Gatekeeper can't verify codex's notarization and offers to trash it on every run
 xattr -dr com.apple.quarantine "$(brew --prefix)/Caskroom/codex" 2>/dev/null
 
-echo "== [5/14] runtimes"
+echo "== [6/14] runtimes"
 curl -fsSL https://viteplus.dev/install.sh | sh || note_fail "vite-plus"
 curl -fsSL https://bun.sh/install | bash || note_fail "bun"
 curl -fsSL https://cursor.com/install | bash || note_fail "cursor-agent"
 
-echo "== [6/14] globals + cursor extensions"
-# matches .bash_profile, which isn't applied until step 8
+echo "== [7/14] globals + cursor extensions"
+# matches .bash_profile, which isn't applied until step 9
 export PNPM_HOME="$HOME/Library/pnpm"
 export PATH="$PNPM_HOME/bin:$PATH"
 pnpm add -g sst tsx typescript mcp-remote || note_fail "pnpm globals"
@@ -79,7 +82,7 @@ else
     note_fail "cursor CLI not found — install extensions from cursor-extensions.txt manually"
 fi
 
-echo "== [7/14] agent skills"
+echo "== [8/14] agent skills"
 # ensure ~/.gemini/antigravity-cli exists so `skills add -a '*'` auto-detects Antigravity CLI
 mkdir -p "$HOME/.gemini/antigravity-cli" "$HOME/.gemini/config/skills"
 # repo → skill names, from this machine's ~/.agents/.skill-lock.json
@@ -137,7 +140,7 @@ for cfg_dir in "$HOME"/.t3/userdata/providers/antigravity/*/config; do
     fi
 done
 
-echo "== [8/14] config files (home/ → \$HOME)"
+echo "== [9/14] config files (home/ → \$HOME)"
 # plist/json readers don't expand $HOME, so those files get the placeholder
 # rendered to this machine's home path; shell files keep it literal
 RENDER_DIR=$(mktemp -d)
@@ -145,6 +148,14 @@ while IFS= read -r -d '' src; do
     rel="${src#"$REPO_DIR"/home/}"
     dest="$HOME/$rel"
     case "$rel" in
+        .gitconfig)
+            # Keep existing signing settings intact, even during an unattended apply.
+            if [ -f "$dest" ] && git config --file "$dest" --no-includes --get-regexp '^(user\.signingkey|gpg\.|tag\.gpgsign)' >/dev/null; then
+                echo "Keeping existing signing settings. See README.md (Commit signing)."
+                DECLINED="$DECLINED
+  $rel"
+                continue
+            fi ;;
         *.plist|*.json)
             if grep -qF '$HOME' "$src"; then
                 rendered="$RENDER_DIR/$rel"
@@ -202,30 +213,27 @@ if [ -x "$HOME/.local/bin/sync-mcps" ] && [ -f "$HOME/.config/sync-mcps/servers.
     "$HOME/.local/bin/sync-mcps" --local-only || note_fail "sync-mcps"
 fi
 
-echo "== [9/14] script clones (~/scripts)"
+if [ "$(git config --global --get-urlmatch credential.helper https://github.com)" != '!gh auth git-credential' ]; then
+    gh auth setup-git --hostname github.com || exit 1
+fi
+
+echo "== [10/14] script clones (~/scripts)"
 clone_or_pull() {
     local url=$1 dest=$2
-    if [ -d "$dest/.git" ]; then
-        git -C "$dest" pull --ff-only || note_fail "pull: $dest"
+    if [ -e "$dest/.git" ]; then
+        # Upgrade the transport for this pull without editing the checkout.
+        git -C "$dest" \
+            -c url.https://github.com/.insteadOf=git@github.com: \
+            -c url.https://github.com/.insteadOf=ssh://git@github.com/ \
+            pull --ff-only || note_fail "pull: $dest"
     else
         git clone "$url" "$dest" || note_fail "clone: $url"
     fi
 }
 mkdir -p "$HOME/scripts"
-# the applied ~/.ssh/config routes github.com via ssh.github.com:443, whose host
-# key preflight (run before configs were applied) never recorded
-ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -T git@github.com >/dev/null 2>&1
-clone_or_pull git@github.com:pkelaita/awsp.git "$HOME/scripts/awsp"
-clone_or_pull git@github.com:pkelaita/fav.git "$HOME/scripts/fav"
-clone_or_pull git@github.com:ming86/cc-account-switcher.git "$HOME/scripts/cc-account-switcher"
-
-echo "== [10/14] git allowed_signers"
-if [ -f "$HOME/.ssh/id_ed25519.pub" ]; then
-    mkdir -p "$HOME/.config/git"
-    printf 'pierce@kelaita.com %s\n' "$(cat "$HOME/.ssh/id_ed25519.pub")" > "$HOME/.config/git/allowed_signers"
-else
-    echo "no ~/.ssh/id_ed25519.pub — skipping allowed_signers (see README.md, SSH key setup)"
-fi
+clone_or_pull https://github.com/pkelaita/awsp.git "$HOME/scripts/awsp"
+clone_or_pull https://github.com/pkelaita/fav.git "$HOME/scripts/fav"
+clone_or_pull https://github.com/ming86/cc-account-switcher.git "$HOME/scripts/cc-account-switcher"
 
 echo "== [11/14] Rectangle Pro shortcuts"
 "$REPO_DIR/scripts/apply-rectangle-pro-shortcuts.sh" || note_fail "Rectangle Pro shortcuts"
@@ -272,7 +280,6 @@ echo "config files identical (untouched): $IDENTICAL"
 [ -n "$OVERWRITTEN" ] && echo "overwritten (backups in $BACKUP_DIR):$OVERWRITTEN"
 [ -n "$DECLINED" ] && echo "declined (left as-is):$DECLINED"
 [ -n "$FAILURES" ] && echo "FAILED:$FAILURES"
-[ "$SSH_OK" -eq 0 ] && echo "reminder: set up your GitHub SSH key — README.md (SSH key setup)"
 echo "manual steps (GUI apps, sign-ins): README.md (Manual installs)"
 echo "$MF_NEXT"
 exit 0
