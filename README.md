@@ -1,6 +1,6 @@
 # pierce-dx
 
-Pierce's dev experience — shell, scripts, terminal, editors, keyboard, AI tooling — as one private repo, checked out at `~/pierce-dx` on every machine. `setup.sh` applies it, `diff.sh` shows drift, and any agent can keep it current (see `AGENTS.md`).
+Pierce's dev experience — shell, scripts, terminal, editors, keyboard, AI tooling — in one repo, checked out at `~/pierce-dx` on every machine. `setup.sh` applies it, `diff.sh` shows drift, and any agent can keep it current (see `AGENTS.md`).
 
 ```
 ├── AGENTS.md               # how agents operate this repo (four workflows)
@@ -23,23 +23,20 @@ First-party config lives as complete readable files under `home/`. Third-party t
 ## Bootstrap (fresh machine)
 
 1. Install Homebrew: `/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"`
-2. `brew install gh && gh auth login`
-3. `gh repo clone pkelaita/pierce-dx ~/pierce-dx` (HTTPS — works before SSH is set up)
-4. `cd ~/pierce-dx && ./setup.sh`
+2. `brew install gh && gh auth login --hostname github.com --git-protocol https --web --skip-ssh-key`
+3. Check `gh auth status --active --hostname github.com` for `keyring` and `https`. Stop if storage fell back to a file. Restore Keychain access and sign in again. Complete organization SSO for GitHub CLI where required.
+4. `gh auth setup-git --hostname github.com && gh repo clone pkelaita/pierce-dx ~/pierce-dx`
+5. `cd ~/pierce-dx && ./setup.sh`
 
 `setup.sh` prompts before overwriting any existing file that differs, and every overwrite is first backed up to `~/Desktop/pierce-dx-backup-<timestamp>/`. Identical files are skipped; re-running is idempotent. `--yes` answers every prompt (backups still happen).
 
-## SSH key
+## GitHub access
 
-`setup.sh` checks for a usable key and points here if missing. Keys are per-machine — generate, never copy:
+Use `gh repo clone OWNER/REPO` or an HTTPS URL. Setup selects HTTPS for github.com and checks that the active account uses the keyring. Git asks `gh` for credentials. Keep tokens out of URLs, dotfiles and this repo.
 
-```sh
-ssh-keygen -t ed25519 -C "pierce@kelaita.com"
-gh ssh-key add ~/.ssh/id_ed25519.pub --title "$(hostname)"
-gh ssh-key add ~/.ssh/id_ed25519.pub --title "$(hostname) signing" --type signing
-```
+## Commit signing
 
-One key does both auth and commit signing. The applied `~/.ssh/config` routes github.com through ssh.github.com:443, and `setup.sh` regenerates `~/.config/git/allowed_signers` from whatever pubkey the machine has.
+Signing stays enabled. Configure an approved signer in `~/.config/git/signing.inc` on each machine before committing. Setup leaves an existing `~/.gitconfig` with inline signing settings in place. To adopt the managed file, move those settings into the local include and reference it from your current config first. Check the effective signer before committing. Setup never creates or uploads keys.
 
 ## Manual installs (GUI apps)
 
